@@ -16,7 +16,7 @@ class MainActivity : Activity() {
   private var busy = false; private var full = true; private var note = ""
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
   private var dn = 1; private var dn2 = 1; private var raw = false; private var editing = -1; private var draft: Step? = null
-  private var spotIdx = -1; private var syncing = false; private var fitted = false
+  private var spotIdx = -1; private var sharpIdx = -1; private var syncing = false; private var fitted = false
   private val zoom = Matrix(); private val spotFracs = floatArrayOf(0.015f, 0.03f, 0.06f)
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
@@ -27,6 +27,7 @@ class MainActivity : Activity() {
   private lateinit var rawButton: Button
   private lateinit var stretchPanel: LinearLayout; private lateinit var spin: Spinner; private lateinit var sSeek: SeekBar
   private lateinit var sValue: TextView; private lateinit var stepsRow: LinearLayout; private lateinit var delButton: Button
+  private lateinit var spotButton: Button; private lateinit var sharpButton: Button
   // history: up to depth saved states on disk, undo and redo
   private class Snap(val w: Int, val h: Int, val c: Int)
   private val undoQ = ArrayDeque<Snap>(); private val redoQ = ArrayDeque<Snap>()
@@ -66,10 +67,11 @@ class MainActivity : Activity() {
             if (tap) {
               if (System.currentTimeMillis() - lastTap < 350) { lastTap = 0; fitMatrix() }
               else { lastTap = System.currentTimeMillis()
-                if (spotIdx >= 0 && img != null) { val p = bmp(e.x, e.y); val m = img!!
+                if ((spotIdx >= 0 || sharpIdx >= 0) && img != null) { val p = bmp(e.x, e.y); val m = img!!
                   val fx = (p[0] / b.width * m.w).toInt().coerceIn(0, m.w - 1)
                   val fy = (p[1] / b.height * m.h).toInt().coerceIn(0, m.h - 1)
-                  edit("Spot fix") { mm -> Ops.spot(mm, fx, fy, spotFracs[spotIdx]) } } } }
+                  if (spotIdx >= 0) edit("Spot fix") { mm -> Ops.spot(mm, fx, fy, spotFracs[spotIdx]) }
+                  else edit("Sharpen") { mm -> Ops.sharpen(mm, fx, fy, spotFracs[sharpIdx]) } } } }
             else if (protect) { val p0 = bmp(sx, sy); val p1 = bmp(e.x, e.y)
               areas += RectF(minOf(p0[0], p1[0]) / b.width, minOf(p0[1], p1[1]) / b.height,
                 maxOf(p0[0], p1[0]) / b.width, maxOf(p0[1], p1[1]) / b.height)
@@ -96,8 +98,10 @@ class MainActivity : Activity() {
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }
     button("Denoise ${dn}x") { val s = dn; dn = dn % 3 + 1; it.text = "Denoise ${dn}x"; edit("Denoise ${s}x") { Ops.denoise(it, s.toFloat()) } }
     button("Smooth ${dn2}x") { val s = dn2; dn2 = dn2 % 3 + 1; it.text = "Smooth ${dn2}x"; edit("Smooth ${s}x") { Ops.guided(it, s.toFloat()) } }
-    button("Spot: off") { spotIdx = if (spotIdx >= 2) -1 else spotIdx + 1
-      it.text = if (spotIdx < 0) "Spot: off" else "Spot: " + listOf("S", "M", "L")[spotIdx] }
+    spotButton = button("Spot: off") { spotIdx = if (spotIdx >= 2) -1 else spotIdx + 1
+      if (spotIdx >= 0) sharpIdx = -1; syncTools() }
+    sharpButton = button("Sharp: off") { sharpIdx = if (sharpIdx >= 2) -1 else sharpIdx + 1
+      if (sharpIdx >= 0) spotIdx = -1; syncTools() }
     button("Stretch") { if (stretchPanel.visibility == android.view.View.VISIBLE) closeStretch(false) else openStretch() }
     rawButton = button(if (raw) "Raw: on" else "Raw: off") { raw = !raw
       it.text = if (raw) "Raw: on" else "Raw: off"; work("Preview") {} }
@@ -134,6 +138,9 @@ class MainActivity : Activity() {
     setContentView(root)
   }
   private fun stepName(k: Int) = when (k) { 1 -> "asinh"; 2 -> "bp"; else -> "MTF" }
+  private fun syncTools() {
+    spotButton.text = if (spotIdx < 0) "Spot: off" else "Spot: " + listOf("S", "M", "L")[spotIdx]
+    sharpButton.text = if (sharpIdx < 0) "Sharp: off" else "Sharp: " + listOf("S", "M", "L")[sharpIdx] }
   private fun stretchInfo() = if (chain.isEmpty()) "" else " · stretch " + chain.joinToString(" ") {
     stepName(it.kind) + " " + (it.target * 100).toInt() }
   // MTF and asinh steps move the background a fraction of what is left towards

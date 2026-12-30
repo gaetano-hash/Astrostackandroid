@@ -124,6 +124,41 @@ object Ops {
           val fill = bg[c] + (kotlin.random.Random.nextFloat() * 2f - 1f) * sd[c]
           m.p[c][i] = m.p[c][i] * (1f - w) + fill * w } } }
     return m }
+  // local sharpen: unsharp mask inside a feathered disk around the tapped point;
+  // the blur radius scales with the disk size, so it brings out the structure of
+  // the nebulosity rather than just pixel-level noise
+  fun sharpen(m: Img, cx: Int, cy: Int, frac: Float): Img {
+    val r = (minOf(m.w, m.h) * frac).toInt().coerceAtLeast(8)
+    val rad = (r / 6f).toInt().coerceAtLeast(2)
+    val x0 = (cx - r - rad - 1).coerceAtLeast(0); val x1 = (cx + r + rad + 1).coerceAtMost(m.w - 1)
+    val y0 = (cy - r - rad - 1).coerceAtLeast(0); val y1 = (cy + r + rad + 1).coerceAtMost(m.h - 1)
+    val tw = x1 - x0 + 1; val th = y1 - y0 + 1
+    if (tw <= 0 || th <= 0) return m
+    fun box(a: FloatArray): FloatArray {
+      val t = FloatArray(tw * th); val n = 2 * rad + 1
+      for (y in 0 until th) { var s = 0f
+        for (k in -rad..rad) s += a[y * tw + k.coerceIn(0, tw - 1)]
+        for (x in 0 until tw) { t[y * tw + x] = s / n
+          s += a[y * tw + (x + rad + 1).coerceIn(0, tw - 1)] - a[y * tw + (x - rad).coerceIn(0, tw - 1)] } }
+      val o = FloatArray(tw * th)
+      for (x in 0 until tw) { var s = 0f
+        for (k in -rad..rad) s += t[k.coerceIn(0, th - 1) * tw + x]
+        for (y in 0 until th) { o[y * tw + x] = s / n
+          s += t[(y + rad + 1).coerceIn(0, th - 1) * tw + x] - t[(y - rad).coerceIn(0, th - 1) * tw + x] } }
+      return o }
+    val feather = r * 0.6f
+    for (c in m.p.indices) {
+      val tile = FloatArray(tw * th)
+      for (y in 0 until th) for (x in 0 until tw) tile[y * tw + x] = m.p[c][(y0 + y) * m.w + x0 + x]
+      val blur = box(box(tile))
+      for (y in 0 until th) { val gy = y0 + y - cy
+        for (x in 0 until tw) { val gx = x0 + x - cx
+          val d = Math.hypot(gx.toDouble(), gy.toDouble()).toFloat()
+          if (d > r) continue
+          val w = if (d < r - feather) 1f else ((r - d) / feather).coerceIn(0f, 1f)
+          val i = (y0 + y) * m.w + x0 + x; val j = y * tw + x
+          m.p[c][i] = m.p[c][i] + 0.8f * w * (m.p[c][i] - blur[j]) } } }
+    return m }
   // polynomial sky fit: bright samples are rejected repeatedly, protected areas are never sampled
   fun background(m: Img, degree: Int = 1, skip: (Float, Float) -> Boolean = { _, _ -> false }): Img {
     val b = max(4, min(25, min(m.w, m.h) / 20)); val terms = if (degree == 1) 3 else 6
