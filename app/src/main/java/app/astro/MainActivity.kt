@@ -333,7 +333,7 @@ class MainActivity : Activity() {
       1 -> work("Open") { img = null; clearHistory(); areas.clear(); starLayer = null; File(cacheDir, "stars.layer").delete(); chain.clear(); editing = -1; draft = null; raw = false; fitted = false; img = open(uris[0]) }
       2 -> work("Master dark") { val keep = img; img = null; try { dark = master(uris, Norm.NONE, "dark.raw") } finally { img = keep } }
       3 -> work("Master flat") { val keep = img; img = null; try { flat = master(uris, Norm.MULTIPLICATIVE, "flat.raw") } finally { img = keep } }
-      4 -> work("Stack") { backup(); starLayer = null; File(cacheDir, "stars.layer").delete()
+      4 -> work("Stack") { backup(); starLayer = null; File(cacheDir, "stars.layer").delete(); img = null // the old image is saved in the undo history, free its memory while stacking
         try { val s = stack(uris, Norm.ADDITIVE_SCALING); img = if (bin2) Ops.bin(s) else s; chain.clear(); editing = -1; draft = null; raw = false; fitted = false; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
       5 -> work("Save") { val m = img!!
         contentResolver.openOutputStream(uris[0])!!.use { Fits.write(m, it, chainCurve(m)) } }

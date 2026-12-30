@@ -75,6 +75,7 @@ object Pipeline {
           val med = median(a); med to sigma(a, med) }
         if (light) {
           val st = Register.stars(Img(s.w, s.h, arrayOf(green ?: Disk.plane(f, gi, n))))
+          green = null   // release it before the warp, which holds two planes at once
           if (i == 0) { require(st.size >= 6) { "Too few stars in first frame" }; ref = st }
           else { val t = Register.match(ref, st)
             if (t == null) { files.remove(f); f.delete(); continue }
