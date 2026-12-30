@@ -103,7 +103,8 @@ class MainActivity : Activity() {
     button("Solve + color") { askSolve() }
     button("Remove green") { edit("Remove green") { Ops.removeGreen(it) } }
     button("Remove stars") { edit("Remove stars") { m ->
-      val f = File(cacheDir, "stars.layer"); Stars.remove(m, f); starLayer = f; m } }
+      val f = File(cacheDir, "stars.layer"); val n = Stars.remove(m, f); starLayer = f
+      note = " · $n stars"; m } }
     button("Restore stars") { val f = starLayer
       if (f == null || !f.exists()) say("Remove stars first") else edit("Restore stars") { m -> Stars.restore(m, f) } }
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }
@@ -130,9 +131,10 @@ class MainActivity : Activity() {
       it.text = if (raw) "Raw: on" else "Raw: off"; work("Preview") {} }
     undoButton = Button(this).also { b -> b.text = "Undo"; b.setOnClickListener { if (!busy && undoQ.isNotEmpty()) work("Undo") { undoStep() } }; bar.addView(b) }
     redoButton = Button(this).also { b -> b.text = "Redo"; b.setOnClickListener { if (!busy && redoQ.isNotEmpty()) work("Redo") { redoStep() } }; bar.addView(b) }
-    button("Save FITS") { create(5, "result.fit") }
-    button("Save TIFF") { create(7, "result.tif") }
-    button("Save PNG") { create(6, "result.png") }
+    button("Save") { if (img == null) say("Open an image first") else
+      android.app.AlertDialog.Builder(this).setTitle("Save as")
+        .setItems(arrayOf("FITS (32-bit float)", "TIFF (16-bit)", "PNG (8-bit)")) { _, k ->
+          when (k) { 0 -> create(5, "result.fit"); 1 -> create(7, "result.tif"); else -> create(6, "result.png") } }.show() }
     root.addView(status); root.addView(progress, LinearLayout.LayoutParams(-1, -2))
     root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
     root.addView(HorizontalScrollView(this).apply { addView(bar) })
