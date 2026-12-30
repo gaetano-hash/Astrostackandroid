@@ -87,7 +87,8 @@ class MainActivity : Activity() {
     button("Stack lights") { pick(4, true) }
     button("Protect: off") { protect = !protect; it.text = if (protect) "Protect: on" else "Protect: off"; draw() }
       .setOnLongClickListener { areas.clear(); draw(); true }
-    button("Sky: plane") { degree = 3 - degree; it.text = if (degree == 1) "Sky: plane" else "Sky: curved" }
+    button("Sky: plane") { degree = if (degree >= 3) 1 else degree + 1
+      it.text = if (degree == 1) "Sky: plane" else if (degree == 2) "Sky: curved" else "Sky: RBF" }
     button("Background") { edit("Background") { Ops.background(it, degree) { x, y -> areas.any { r -> r.contains(x, y) } } } }
     button("Solve + color") { askSolve() }
     button("Remove green") { edit("Remove green") { Ops.removeGreen(it) } }

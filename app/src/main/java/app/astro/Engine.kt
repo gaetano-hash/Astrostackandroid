@@ -159,7 +159,8 @@ object Ops {
           val i = (y0 + y) * m.w + x0 + x; val j = y * tw + x
           m.p[c][i] = m.p[c][i] + 0.8f * w * (m.p[c][i] - blur[j]) } } }
     return m }
-  // polynomial sky fit: bright samples are rejected repeatedly, protected areas are never sampled
+  // sky fit: polynomial (degree 1 or 2) or radial basis functions (degree 3);
+  // bright samples are rejected repeatedly, protected areas are never sampled
   fun background(m: Img, degree: Int = 1, skip: (Float, Float) -> Boolean = { _, _ -> false }): Img {
     val b = max(4, min(25, min(m.w, m.h) / 20)); val terms = if (degree == 1) 3 else 6
     val at = ArrayList<IntArray>()
@@ -184,7 +185,39 @@ object Ops {
         val next = vals.indices.filter { res[it] <= mid + sd && res[it] >= mid - 3 * sd }
         if (next.size >= 3 * terms) keep = next }
       val level = median(FloatArray(keep.size) { vals[keep[it]] })
-      for (y in 0 until m.h) for (x in 0 until m.w) a[y * m.w + x] -= model(x, y)
+      if (degree == 3) {
+        // radial basis functions on the kept samples, multiquadric with a constant
+        // term like Siril's RBF; evaluated on a coarse grid, bilinear per pixel
+        val n = keep.size
+        val cu = DoubleArray(n); val cv = DoubleArray(n)
+        for (k in 0 until n) { cu[k] = (at[keep[k]][0] + b / 2).toDouble() / m.w - .5; cv[k] = (at[keep[k]][1] + b / 2).toDouble() / m.h - .5 }
+        fun phi(dx: Double, dy: Double) = sqrt(dx * dx + dy * dy + .0025)
+        val g = Array(n + 1) { r -> DoubleArray(n + 1) { k -> if (r == n && k == n) 0.0 else if (r == n || k == n) 1.0 else phi(cu[r] - cu[k], cv[r] - cv[k]) } }
+        val rhs = DoubleArray(n + 1)
+        for (i in 0 until n) rhs[i] = vals[keep[i]].toDouble()
+        for (col in 0..n) {
+          var piv = col
+          for (r in col + 1..n) if (abs(g[r][col]) > abs(g[piv][col])) piv = r
+          if (abs(g[piv][col]) < 1e-12) continue
+          if (piv != col) { val t = g[piv]; g[piv] = g[col]; g[col] = t; val tr = rhs[piv]; rhs[piv] = rhs[col]; rhs[col] = tr }
+          for (r in col + 1..n) { if (g[r][col] == 0.0) continue
+            val f = g[r][col] / g[col][col]
+            for (z in col..n) g[r][z] -= f * g[col][z]
+            rhs[r] -= f * rhs[col] } }
+        val w = DoubleArray(n + 1)
+        for (r in n downTo 0) { var s = rhs[r]
+          for (z in r + 1..n) s -= g[r][z] * w[z]
+          w[r] = if (abs(g[r][r]) > 1e-12) s / g[r][r] else 0.0 }
+        val gw = 128; val gh = 128; val grid = FloatArray(gw * gh)
+        for (gy in 0 until gh) for (gx in 0 until gw) { val uu = (gx + .5) / gw - .5; val vv = (gy + .5) / gh - .5
+          var s = w[n]; for (i in 0 until n) s += w[i] * phi(uu - cu[i], vv - cv[i])
+          grid[gy * gw + gx] = s.toFloat() }
+        for (y in 0 until m.h) { val fy = (y + .5f) / m.h * (gh - 1); val y0 = fy.toInt().coerceIn(0, gh - 2); val ty = fy - y0
+          for (x in 0 until m.w) { val fx = (x + .5f) / m.w * (gw - 1); val x0 = fx.toInt().coerceIn(0, gw - 2); val tx = fx - x0
+            val v00 = grid[y0 * gw + x0]; val v10 = grid[y0 * gw + x0 + 1]
+            val v01 = grid[(y0 + 1) * gw + x0]; val v11 = grid[(y0 + 1) * gw + x0 + 1]
+            a[y * m.w + x] -= (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty } } }
+      else for (y in 0 until m.h) for (x in 0 until m.w) a[y * m.w + x] -= model(x, y)
       sky += level / m.p.size
     }
     for (a in m.p) for (i in a.indices) a[i] += sky
