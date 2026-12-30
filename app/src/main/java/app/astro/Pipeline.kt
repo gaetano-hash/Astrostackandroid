@@ -69,9 +69,12 @@ object Pipeline {
         require(s.w == first.w && s.h == first.h && s.c == first.c) { "Frame sizes differ" }
         if (i == 0) require(dir.usableSpace > f.length() * count) { "Not enough free storage (${f.length() * count shr 20} MB needed)" }
         val n = s.w * s.h
-        val level = (0 until s.c).map { c -> val a = Disk.plane(f, c, n); val med = median(a); med to sigma(a, med) }
+        var green: FloatArray? = null; val gi = if (s.c > 1) 1 else 0
+        val level = (0 until s.c).map { c -> val a = Disk.plane(f, c, n)
+          if (light && c == gi) green = a
+          val med = median(a); med to sigma(a, med) }
         if (light) {
-          val st = Register.stars(Img(s.w, s.h, arrayOf(Disk.plane(f, if (s.c > 1) 1 else 0, n))))
+          val st = Register.stars(Img(s.w, s.h, arrayOf(green ?: Disk.plane(f, gi, n))))
           if (i == 0) { require(st.size >= 6) { "Too few stars in first frame" }; ref = st }
           else { val t = Register.match(ref, st)
             if (t == null) { files.remove(f); f.delete(); continue }
