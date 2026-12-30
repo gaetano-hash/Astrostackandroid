@@ -18,6 +18,8 @@ class MainActivity : Activity() {
   private var asinh = false; private var dn = 1
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var level: SeekBar; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
+  private lateinit var stretchButton: Button
+  private var starLayer: File? = null
   // history: up to depth saved states on disk, undo and redo
   private class Snap(val w: Int, val h: Int, val c: Int, val auto: Boolean)
   private val undoQ = ArrayDeque<Snap>(); private val redoQ = ArrayDeque<Snap>()
@@ -54,11 +56,15 @@ class MainActivity : Activity() {
     button("Background") { edit("Background") { Ops.background(it, degree) { x, y -> areas.any { r -> r.contains(x, y) } } } }
     button("Solve + color") { askSolve() }
     button("Remove green") { edit("Remove green") { Ops.removeGreen(it) } }
-    button("Remove stars") { edit("Remove stars") { Stars.remove(it) } }
+    button("Remove stars") { edit("Remove stars") { m ->
+      val f = File(cacheDir, "stars.layer"); Stars.remove(m, f); starLayer = f; m } }
+    button("Restore stars") { val f = starLayer
+      if (f == null || !f.exists()) say("Remove stars first") else edit("Restore stars") { m -> Stars.restore(m, f) } }
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }
     button("Denoise ${dn}x") { val s = dn; dn = dn % 3 + 1; it.text = "Denoise ${dn}x"; edit("Denoise ${s}x") { Ops.denoise(it, s.toFloat()) } }
     button(if (asinh) "Stretch: asinh" else "Stretch: MTF") { asinh = !asinh; it.text = if (asinh) "Stretch: asinh" else "Stretch: MTF" }
-    button("Stretch") { val t = target(); edit("Stretch") { auto = false; if (asinh) Ops.stretchAsinh(it, t) else Ops.stretch(it, t) } }
+    stretchButton = button(if (auto) "Stretch: on" else "Stretch: off") { auto = !auto
+      it.text = if (auto) "Stretch: on" else "Stretch: off"; work("Preview") {} }
     undoButton = Button(this).also { b -> b.text = "Undo"; b.setOnClickListener { if (!busy && undoQ.isNotEmpty()) work("Undo") { undoStep() } }; bar.addView(b) }
     redoButton = Button(this).also { b -> b.text = "Redo"; b.setOnClickListener { if (!busy && redoQ.isNotEmpty()) work("Redo") { redoStep() } }; bar.addView(b) }
     button("Save FITS") { create(5, "result.fit") }
@@ -86,6 +92,7 @@ class MainActivity : Activity() {
     startForegroundService(Intent(this, WorkService::class.java))
     thread { try { f(); val b = img?.let { bitmap(it, 2048, t) }
         runOnUiThread { shown = b; if (b == null) view.setImageDrawable(null) else draw(); progress.progress = 100; status.text = "$name done$note"
+          stretchButton.text = if (auto) "Stretch: on" else "Stretch: off"
           undoButton.text = "Undo" + if (undoQ.isEmpty()) "" else " (${undoQ.size})"
           redoButton.text = "Redo" + if (redoQ.isEmpty()) "" else " (${redoQ.size})" } }
       catch (e: Throwable) { say("$name failed: ${e.message}") }
@@ -128,7 +135,7 @@ class MainActivity : Activity() {
         val n = name.text.toString(); val f = focal.text.toString().replace(',', '.').toDoubleOrNull(); val p = pixel.text.toString().replace(',', '.').toDoubleOrNull()
         if (n.isBlank() || f == null || p == null) say("Fill in all three fields") else {
           prefs.edit().putString("object", n).putString("focal", "$f").putString("pixel", "$p").apply()
-          edit("Solve + color") { m -> require(auto && m.p.size == 3) { "Needs a colour image, before Stretch" }
+          edit("Solve + color") { m -> require(m.p.size == 3) { "Needs a colour image" }
             Progress.at(.05f, "Downloading catalogue")
             val (ra, dec) = Astrometry.locate(n)
             val radius = Math.toDegrees(Math.atan(Math.hypot(m.w.toDouble(), m.h.toDouble()) * p / 2000 / f)) * 1.3
@@ -175,13 +182,17 @@ class MainActivity : Activity() {
     val uris = d.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(d.data)
     if (uris.isEmpty()) return
     when (code) {
-      1 -> work("Open") { img = null; clearHistory(); areas.clear(); img = open(uris[0]); auto = true }
+      1 -> work("Open") { img = null; clearHistory(); areas.clear(); starLayer = null; File(cacheDir, "stars.layer").delete(); img = open(uris[0]); auto = true }
       2 -> work("Master dark") { val keep = img; img = null; try { dark = master(uris, Norm.NONE, "dark.raw") } finally { img = keep } }
       3 -> work("Master flat") { val keep = img; img = null; try { flat = master(uris, Norm.MULTIPLICATIVE, "flat.raw") } finally { img = keep } }
-      4 -> work("Stack") { backup()
+      4 -> work("Stack") { backup(); starLayer = null; File(cacheDir, "stars.layer").delete()
         try { img = stack(uris, Norm.ADDITIVE_SCALING); auto = true; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
-      5 -> work("Save") { contentResolver.openOutputStream(uris[0])!!.use { Fits.write(img!!, it) } }
-      7 -> work("Save") { contentResolver.openOutputStream(uris[0])!!.use { Tiff.write(img!!, it) } }
+      5 -> { val t = target(); work("Save") { val m = img!!
+        val cv = if (auto) (if (asinh) Ops.asinhCurve(m, t) else Ops.curve(m, t)) else null
+        contentResolver.openOutputStream(uris[0])!!.use { Fits.write(m, it, cv) } } }
+      7 -> { val t = target(); work("Save") { val m = img!!
+        val cv = if (auto) (if (asinh) Ops.asinhCurve(m, t) else Ops.curve(m, t)) else null
+        contentResolver.openOutputStream(uris[0])!!.use { Tiff.write(m, it, cv) } } }
       6 -> { val t = target(); work("Save") { val m = img!!
         contentResolver.openOutputStream(uris[0])!!.use { bitmap(m, 100000, t).compress(Bitmap.CompressFormat.PNG, 100, it) } } }
     }

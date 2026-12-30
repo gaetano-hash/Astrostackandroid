@@ -40,14 +40,14 @@ object Fits {
       out[c][y * w + x] += if (c == 1) v / 2 else v }
     return Img(w, h, out)
   }
-  fun write(m: Img, o: OutputStream) {
+  fun write(m: Img, o: OutputStream, curve: ((Float) -> Float)? = null) {
     val d = DataOutputStream(BufferedOutputStream(o))
     val cards = mutableListOf("SIMPLE" to "T", "BITPIX" to "-32", "NAXIS" to if (m.p.size > 1) "3" else "2",
       "NAXIS1" to "${m.w}", "NAXIS2" to "${m.h}")
     if (m.p.size > 1) cards += "NAXIS3" to "${m.p.size}"
     var head = cards.joinToString("") { "%-8s= %20s".format(it.first, it.second).padEnd(80) } + "END".padEnd(80)
     head = head.padEnd((head.length + 2879) / 2880 * 2880); d.writeBytes(head)
-    m.p.forEach { a -> a.forEach { d.writeFloat(it) } }
+    m.p.forEach { a -> a.forEach { d.writeFloat(if (curve == null) it else curve.invoke(it)) } }
     repeat((2880 - m.w * m.h * m.p.size * 4 % 2880) % 2880) { d.write(0) }; d.flush()
   }
 }

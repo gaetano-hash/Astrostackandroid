@@ -4,7 +4,7 @@ import java.io.*
 // baseline TIFF, little endian, 16 bit per channel, uncompressed: keeps the
 // full stretched data for further editing without loss
 object Tiff {
-  fun write(m: Img, o: OutputStream) {
+  fun write(m: Img, o: OutputStream, curve: ((Float) -> Float)? = null) {
     val d = DataOutputStream(BufferedOutputStream(o))
     val rgb = m.p.size >= 3
     val ch = if (rgb) 3 else 1
@@ -39,7 +39,8 @@ object Tiff {
     for (y in 0 until m.h) {
       for (x in 0 until m.w) for (c in 0 until ch) {
         val v = m.p[if (rgb) c else 0][y * m.w + x]
-        val u = (v.coerceIn(0f, 1f) * 65535f).toInt()
+        val s = if (curve == null) v else curve.invoke(v)
+        val u = (s.coerceIn(0f, 1f) * 65535f).toInt()
         val i = (x * ch + c) * 2; row[i] = (u and 255).toByte(); row[i + 1] = (u shr 8).toByte() }
       d.write(row) }
     d.flush()
