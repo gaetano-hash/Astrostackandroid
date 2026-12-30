@@ -1,0 +1,265 @@
+package app.astro
+import java.io.*
+import kotlin.math.*
+
+class Img(val w: Int, val h: Int, val p: Array<FloatArray>) {
+  var cfa: String? = null; var gain: DoubleArray? = null
+  // replaces planes one at a time to save memory
+  fun map(f: (FloatArray) -> FloatArray): Img { for (i in p.indices) p[i] = f(p[i]); return this }
+}
+fun median(a: FloatArray): Float { val s = max(1, a.size / 100000)
+  val t = FloatArray((a.size + s - 1) / s) { a[it * s] }; t.sort(); return t[t.size / 2] }
+fun sigma(a: FloatArray, m: Float): Float { val s = max(1, a.size / 100000)
+  return 1.4826f * median(FloatArray((a.size + s - 1) / s) { abs(a[it * s] - m) }) }
+
+object Fits {
+  fun read(input: InputStream): Img {
+    val d = DataInputStream(BufferedInputStream(input)); val k = HashMap<String, String>()
+    var end = false; val card = ByteArray(80); var n = 0
+    while (!end || n % 36 != 0) { d.readFully(card); n++; val s = String(card)
+      if (s.startsWith("END ")) end = true
+      else if (!end && s[8] == '=') k[s.take(8).trim()] = s.drop(10).substringBefore('/').trim().trim('\'').trim() }
+    val w = k["NAXIS1"]!!.toInt(); val h = k["NAXIS2"]!!.toInt(); val c = k["NAXIS3"]?.toInt() ?: 1
+    val bits = k["BITPIX"]!!.toInt()
+    val zero = k["BZERO"]?.toDouble() ?: 0.0; val scale = k["BSCALE"]?.toDouble() ?: 1.0
+    val full = when (bits) { 8 -> 255.0; 16 -> 65535.0; 32 -> 4294967295.0; else -> 1.0 }
+    val p = Array(c) { FloatArray(w * h) { val v = when (bits) {
+      8 -> d.readUnsignedByte().toDouble(); 16 -> d.readShort().toDouble(); 32 -> d.readInt().toDouble()
+      -32 -> d.readFloat().toDouble(); else -> d.readDouble() }
+      ((v * scale + zero) / full).toFloat() } }
+    if (bits < 0 && p.maxOf { it.maxOrNull()!! } > 10f) p.forEach { a -> for (i in a.indices) a[i] /= 65535f }
+    val img = Img(w, h, p); val bayer = k["BAYERPAT"]
+    if (c == 1) img.cfa = bayer
+    return img
+  }
+  // superpixel debayer: half resolution, no interpolation
+  fun debayer(m: Img, pat: String): Img {
+    val w = m.w / 2; val h = m.h / 2; val out = Array(3) { FloatArray(w * h) }
+    for (y in 0 until h) for (x in 0 until w) for (q in 0..3) {
+      val c = "RGB".indexOf(pat[q]); val v = m.p[0][(2 * y + q / 2) * m.w + 2 * x + q % 2]
+      out[c][y * w + x] += if (c == 1) v / 2 else v }
+    return Img(w, h, out)
+  }
+  fun write(m: Img, o: OutputStream) {
+    val d = DataOutputStream(BufferedOutputStream(o))
+    val cards = mutableListOf("SIMPLE" to "T", "BITPIX" to "-32", "NAXIS" to if (m.p.size > 1) "3" else "2",
+      "NAXIS1" to "${m.w}", "NAXIS2" to "${m.h}")
+    if (m.p.size > 1) cards += "NAXIS3" to "${m.p.size}"
+    var head = cards.joinToString("") { "%-8s= %20s".format(it.first, it.second).padEnd(80) } + "END".padEnd(80)
+    head = head.padEnd((head.length + 2879) / 2880 * 2880); d.writeBytes(head)
+    m.p.forEach { a -> a.forEach { d.writeFloat(it) } }
+    repeat((2880 - m.w * m.h * m.p.size * 4 % 2880) % 2880) { d.write(0) }; d.flush()
+  }
+}
+
+object Ops {
+  // MTF autostretch, linked channels
+  fun stretch(m: Img, target: Float): Img { val f = curve(m, target); for (a in m.p) for (i in a.indices) a[i] = f(a[i]); return m }
+  // arcsinh stretch: like MTF it places the sky background at the slider target,
+  // but its curve lifts faint nebulosity far more without crushing the shadows
+  fun stretchAsinh(m: Img, target: Float): Img { val f = asinhCurve(m, target); for (a in m.p) for (i in a.indices) a[i] = f(a[i]); return m }
+  fun asinhCurve(m: Img, target: Float): (Float) -> Float {
+    val med = m.p.map { median(it) }.average().toFloat()
+    val sd = m.p.map { sigma(it, median(it)) }.average().toFloat().let { if (it == 0f) .001f else it }
+    val lo = (med - 2.8f * sd).coerceIn(0f, 1f)
+    val mid = ((med - lo) / (1 - lo)).coerceIn(1e-4f, 1f)
+    var a = -7.0; var b = 14.0                       // ln k: the search for the curve slope
+    repeat(60) { val k = exp((a + b) / 2)
+      if (asinh(k * mid) / asinh(k) > target) b = (a + b) / 2 else a = (a + b) / 2 }
+    val k = exp(((a + b) / 2).toFloat()); val norm = asinh(k)
+    return { x -> if (x <= lo) 0f else (asinh(k * (x - lo) / (1 - lo)) / norm).coerceIn(0f, 1f) }
+  }
+  fun curve(m: Img, target: Float): (Float) -> Float {
+    val med = m.p.map { median(it) }.average().toFloat()
+    val sd = m.p.map { sigma(it, median(it)) }.average().toFloat().let { if (it == 0f) .001f else it }
+    val lo = (med - 2.8f * sd).coerceIn(0f, 1f)
+    fun mtf(x: Float, b: Float) = if (x <= 0f) 0f else if (x >= 1f) 1f else (b - 1) * x / ((2 * b - 1) * x - b)
+    val mid = mtf(((med - lo) / (1 - lo)).coerceIn(1e-6f, 1f), target)
+    return { x -> mtf((x - lo) / (1 - lo), mid) }
+  }
+  // polynomial sky fit: bright samples are rejected repeatedly, protected areas are never sampled
+  fun background(m: Img, degree: Int = 1, skip: (Float, Float) -> Boolean = { _, _ -> false }): Img {
+    val b = max(4, min(25, min(m.w, m.h) / 20)); val terms = if (degree == 1) 3 else 6
+    val at = ArrayList<IntArray>()
+    for (j in 0 until 16) for (i in 0 until 24) { val x = i * (m.w - b) / 23; val y = j * (m.h - b) / 15
+      if (!skip((x + b / 2f) / m.w, (y + b / 2f) / m.h)) at += intArrayOf(x, y) }
+    require(at.size >= 4 * terms) { "Protected area too large" }
+    fun basis(x: Int, y: Int) = (x.toDouble() / m.w - .5).let { u -> (y.toDouble() / m.h - .5).let { v -> doubleArrayOf(1.0, u, v, u * u, u * v, v * v) } }
+    var sky = 0f  // one common sky level for all colours = neutral background
+    for ((c, a) in m.p.withIndex()) {
+      Progress.at(c.toFloat() / m.p.size, "Fitting sky")
+      val vals = FloatArray(at.size) { k -> val (x0, y0) = at[k]; median(FloatArray(b * b) { a[(y0 + it / b) * m.w + x0 + it % b] }) }
+      var keep = vals.indices.toList(); var q = DoubleArray(terms)
+      fun model(x: Int, y: Int): Float { val t = basis(x, y); var v = 0.0; for (k in 0 until terms) v += q[k] * t[k]; return v.toFloat() }
+      repeat(6) {
+        val e = Array(terms) { DoubleArray(terms + 1) }
+        for (k in keep) { val t = basis(at[k][0] + b / 2, at[k][1] + b / 2)
+          for (r in 0 until terms) { for (n in 0 until terms) e[r][n] += t[r] * t[n]; e[r][terms] += t[r] * vals[k] } }
+        for (n in 0 until terms) for (r in 0 until terms) if (r != n) { val f = e[r][n] / e[n][n]; for (z in n..terms) e[r][z] -= f * e[n][z] }
+        q = DoubleArray(terms) { e[it][terms] / e[it][it] }
+        val res = FloatArray(vals.size) { vals[it] - model(at[it][0] + b / 2, at[it][1] + b / 2) }
+        val mid = median(res); val sd = sigma(res, mid)
+        val next = vals.indices.filter { res[it] <= mid + sd && res[it] >= mid - 3 * sd }
+        if (next.size >= 3 * terms) keep = next }
+      val level = median(FloatArray(keep.size) { vals[keep[it]] })
+      for (y in 0 until m.h) for (x in 0 until m.w) a[y * m.w + x] -= model(x, y)
+      sky += level / m.p.size
+    }
+    for (a in m.p) for (i in a.indices) a[i] += sky
+    return m
+  }
+  // SCNR average neutral, as in Siril
+  fun removeGreen(m: Img): Img { if (m.p.size == 3) for (i in m.p[1].indices) m.p[1][i] = min(m.p[1][i], (m.p[0][i] + m.p[2][i]) / 2); return m }
+  // a trous wavelet on one tile; measure = only fill in the thresholds
+  private fun wave(a: FloatArray, w: Int, th: FloatArray, measure: Boolean): FloatArray {
+    val h = a.size / w; var cur = a; val out = FloatArray(a.size)
+    val kern = floatArrayOf(.0625f, .25f, .375f, .25f, .0625f)
+    for (level in 0..4) { val s = 1 shl level
+      fun blur(src: FloatArray, horiz: Boolean) = FloatArray(src.size) { i -> var v = 0f
+        val x = i % w; val y = i / w
+        for (n in -2..2) v += kern[n + 2] * src[if (horiz) y * w + (x + n * s).coerceIn(0, w - 1) else (y + n * s).coerceIn(0, h - 1) * w + x]
+        v }
+      val next = blur(blur(cur, true), false)
+      for (i in out.indices) cur[i].let { v -> val det = v - next[i]; out[i] += sign(det) * max(0f, abs(det) - th[level]) }
+      if (measure) th[level] = 2f / s * sigma(FloatArray(a.size) { cur[it] - next[it] }, 0f)
+      cur = next }
+    for (i in out.indices) out[i] += cur[i]
+    return out
+  }
+  // strips with a 32 row overlap keep memory low; strength scales the thresholds,
+  // five levels reach the grain scales without eating star cores and edges
+  fun denoise(m: Img, strength: Float = 1f): Img {
+    val w = m.w; val h = m.h
+    for ((c, a) in m.p.withIndex()) {
+      val cw = min(w, 1024); val ch = min(h, 1024); val th = FloatArray(5)
+      wave(FloatArray(cw * ch) { a[((h - ch) / 2 + it / cw) * w + (w - cw) / 2 + it % cw] }, cw, th, true)
+      for (i in th.indices) th[i] *= strength
+      var tail = FloatArray(0)
+      for (y0 in 0 until h step 256) {
+        Progress.at((c + y0.toFloat() / h) / m.p.size, "Denoising")
+        val above = tail.size / w; val rows = min(256, h - y0); val end = min(h, y0 + 288)
+        val tile = FloatArray((above + end - y0) * w); tail.copyInto(tile); a.copyInto(tile, above * w, y0 * w, end * w)
+        val res = wave(tile, w, th, false)
+        tail = a.copyOfRange(max(0, y0 + rows - 32) * w, (y0 + rows) * w)
+        res.copyInto(a, y0 * w, above * w, (above + rows) * w) } }
+    return m
+  }
+}
+
+class Star(val x: Double, val y: Double, val f: Float)
+// similarity transform, reference -> frame: u = a*x - b*y + tx, v = b*x + a*y + ty
+class Xf(val a: Double, val b: Double, val tx: Double, val ty: Double) {
+  fun x(x: Double, y: Double) = a * x - b * y + tx
+  fun y(x: Double, y: Double) = b * x + a * y + ty
+}
+
+object Register {
+  fun stars(m: Img, max: Int = 40): List<Star> {
+    val a = m.p[if (m.p.size > 1) 1 else 0]; val med = median(a); val th = med + 5 * sigma(a, med)
+    val out = ArrayList<Star>()
+    for (y in 5 until m.h - 5) for (x in 5 until m.w - 5) {
+      val j0 = y * m.w + x; val v = a[j0]; if (v <= th || v < a[j0 - 1] || v < a[j0 + 1] || v < a[j0 - m.w] || v < a[j0 + m.w]) continue
+      var peak = true; var sx = 0.0; var sy = 0.0; var s = 0.0; var lit = 0
+      for (dy in -4..4) for (dx in -4..4) { val j = (y + dy) * m.w + x + dx; val u = a[j]
+        if (u > v || (u == v && j < y * m.w + x)) peak = false
+        val f = max(0f, u - med); sx += f * dx; sy += f * dy; s += f; if (u > th) lit++ }
+      if (peak && lit >= 5 && round(a, m.w, j0, med, th) >= .35) out += Star(x + sx / s, y + sy / s, s.toFloat()) }
+    return out.sortedByDescending { it.f }.take(max)
+  }
+  // minor / major axis of the pixels above threshold: 1 = round, near 0 = streak or cosmic ray
+  private fun round(a: FloatArray, w: Int, centre: Int, med: Float, th: Float): Double {
+    var n = 0.0; var x = 0.0; var y = 0.0; var xx = 0.0; var yy = 0.0; var xy = 0.0
+    for (dy in -4..4) for (dx in -4..4) { val u = a[centre + dy * w + dx]; if (u <= th) continue
+      val f = (u - med).toDouble(); n += f; x += f * dx; y += f * dy; xx += f * dx * dx; yy += f * dy * dy; xy += f * dx * dy }
+    x /= n; y /= n; xx = xx / n - x * x; yy = yy / n - y * y; xy = xy / n - x * y
+    val mid = (xx + yy) / 2; val d = hypot((xx - yy) / 2, xy)
+    return if (mid + d <= 0) 0.0 else sqrt(max(0.0, mid - d) / (mid + d))
+  }
+  private class Tri(val v: List<Star>, val r1: Double, val r2: Double)
+  private fun tris(s: List<Star>, m: Int): List<Tri> {
+    val t = ArrayList<Tri>(); val n = min(s.size, m)
+    for (i in 0 until n) for (j in i + 1 until n) for (k in j + 1 until n) {
+      val p = listOf(s[i], s[j], s[k])
+      // each vertex paired with its opposite side, longest first
+      val e = (0..2).map { q -> val u = p[(q + 1) % 3]; val w = p[(q + 2) % 3]; p[q] to hypot(u.x - w.x, u.y - w.y) }
+        .sortedByDescending { it.second }
+      if (e[2].second > 10) t += Tri(e.map { it.first }, e[1].second / e[0].second, e[2].second / e[0].second) }
+    return t
+  }
+  private fun fit(p: List<Pair<Star, Star>>): Xf {
+    val x = p.sumOf { it.first.x } / p.size; val y = p.sumOf { it.first.y } / p.size
+    val u = p.sumOf { it.second.x } / p.size; val v = p.sumOf { it.second.y } / p.size
+    var a = 0.0; var b = 0.0; var d = 0.0
+    for ((r, f) in p) { val dx = r.x - x; val dy = r.y - y; val du = f.x - u; val dv = f.y - v
+      a += dx * du + dy * dv; b += dx * dv - dy * du; d += dx * dx + dy * dy }
+    a /= d; b /= d; return Xf(a, b, u - a * x + b * y, v - b * x - a * y)
+  }
+  fun match(ref: List<Star>, frm: List<Star>, tol: Double = .02, n: Int = 20, hit: Double = 2.5, need: Int = 6): Xf? {
+    var best = emptyList<Pair<Star, Star>>(); val ft = tris(frm, n).sortedBy { it.r1 }; val keys = DoubleArray(ft.size) { ft[it].r1 }
+    for (r in tris(ref, n)) {
+      var k = keys.binarySearch(r.r1 - .004).let { if (it < 0) -it - 1 else it }
+      while (k < ft.size && keys[k] <= r.r1 + .004) { val f = ft[k++]
+      if (abs(r.r2 - f.r2) > .004) continue
+      val t = fit(r.v.zip(f.v)); if (abs(hypot(t.a, t.b) - 1) > tol) continue
+      val hits = ref.mapNotNull { s -> frm.firstOrNull { hypot(it.x - t.x(s.x, s.y), it.y - t.y(s.x, s.y)) < hit }?.let { s to it } }
+      if (hits.size > best.size) best = hits
+      if (best.size >= min(ref.size, frm.size) * .7 && best.size >= 8) return fit(best) } }
+    return if (best.size >= need) fit(best) else null
+  }
+  fun warp(m: Img, t: Xf) = m.map { a -> FloatArray(a.size) { i ->
+    val x = (i % m.w).toDouble(); val y = (i / m.w).toDouble(); val u = t.x(x, y); val v = t.y(x, y)
+    val x0 = floor(u).toInt(); val y0 = floor(v).toInt()
+    if (x0 < 0 || y0 < 0 || x0 >= m.w - 1 || y0 >= m.h - 1) Float.NaN else {
+      val fx = (u - x0).toFloat(); val fy = (v - y0).toFloat(); val j = y0 * m.w + x0
+      (a[j] * (1 - fx) + a[j + 1] * fx) * (1 - fy) + (a[j + m.w] * (1 - fx) + a[j + m.w + 1] * fx) * fy } } }
+}
+
+// Parts below follow Siril (GPL-3.0-or-later): normalization.c, rejection_float.c
+enum class Norm { NONE, MULTIPLICATIVE, ADDITIVE_SCALING }
+// frames are cached on disk and combined strip by strip to save RAM
+object Stacker {
+  fun save(m: Img, f: File) = Disk.save(m, f)
+  // location and scale of each channel, measured before registration
+  fun stats(m: Img) = m.p.map { a -> val med = median(a); med to sigma(a, med) }
+  private fun sd(a: FloatArray, n: Int): Float { var s = 0.0; var q = 0.0
+    for (i in 0 until n) { s += a[i]; q += a[i].toDouble() * a[i] }
+    return sqrt(max(0.0, (q - s * s / n) / (n - 1))).toFloat() }
+  // winsorized sigma clipping, then mean
+  private fun reject(v: FloatArray, count: Int, w: FloatArray): Float {
+    var n = count
+    while (n > 3) {
+      v.sort(0, n); val med = (v[(n - 1) / 2] + v[n / 2]) / 2
+      v.copyInto(w, 0, 0, n); var s = sd(w, n); var it = 0
+      do { val s0 = s; for (i in 0 until n) w[i] = w[i].coerceIn(med - 1.5f * s, med + 1.5f * s)
+        s = 1.134f * sd(w, n) } while (abs(s - s0) > s0 * .0005f && ++it < 50)
+      var kept = 0; var rejected = 0
+      for (i in 0 until n) if (n - rejected > 4 && abs(v[i] - med) > 3 * s) rejected++ else v[kept++] = v[i]
+      if (kept == n) break
+      n = kept }
+    var sum = 0f; for (i in 0 until n) sum += v[i]; return sum / n
+  }
+  fun combine(files: List<File>, st: List<List<Pair<Float, Float>>>, w: Int, h: Int, c: Int, norm: Norm): Img {
+    val out = Array(c) { FloatArray(w * h) }; val src = files.map { RandomAccessFile(it, "r") }
+    val cores = Runtime.getRuntime().availableProcessors()
+    for (ch in 0 until c) {
+      val ref = st[0][ch]
+      val gain = FloatArray(files.size) { val (loc, sc) = st[it][ch]; when (norm) {
+        Norm.NONE -> 1f
+        Norm.MULTIPLICATIVE -> if (loc == 0f) 1f else ref.first / loc
+        Norm.ADDITIVE_SCALING -> if (sc == 0f || ref.second == 0f) 1f else ref.second / sc } }
+      val off = FloatArray(files.size) { if (norm == Norm.ADDITIVE_SCALING) gain[it] * st[it][ch].first - ref.first else 0f }
+      for (y0 in 0 until h step 32) {
+        val rows = min(32, h - y0)
+        Progress.at(.7f + .3f * (ch * h + y0) / (c * h), "Combining ${files.size} frames")
+        val strips = src.map { f -> val b = ByteArray(rows * w * 4); f.seek((ch.toLong() * h + y0) * w * 4); f.readFully(b)
+          java.nio.ByteBuffer.wrap(b).asFloatBuffer() }
+        (0 until cores).map { t -> kotlin.concurrent.thread {
+          val v = FloatArray(files.size); val tmp = FloatArray(files.size)
+          for (i in t until rows * w step cores) {
+            var n = 0; for ((k, s) in strips.withIndex()) { val x = s.get(i); if (!x.isNaN()) v[n++] = x * gain[k] - off[k] }
+            if (n > 0) out[ch][y0 * w + i] = reject(v, n, tmp) } } }.forEach { it.join() }
+      }
+    }
+    src.forEach { it.close() }; return Img(w, h, out)
+  }
+}
