@@ -5,7 +5,7 @@ import kotlin.math.*
 // its brightness profile, and the sky under the disc is rebuilt from a ring around
 // it; the mask marks the same discs so stars can be recovered or edited elsewhere
 object Stars {
-  private class Blob(val x: Int, val y: Int, val r: Float)
+  class Blob(val x: Int, val y: Int, val r: Float)
 
   fun detect(m: Img): List<Blob> {
     val a = m.p[if (m.p.size > 1) 1 else 0]
