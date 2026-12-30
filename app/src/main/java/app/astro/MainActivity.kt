@@ -125,8 +125,8 @@ class MainActivity : Activity() {
     stretchPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
     stretchPanel.addView(LinearLayout(this).apply {
       addView(spin, LinearLayout.LayoutParams(0, -2, 1f)); addView(sValue)
-      addView(Button(this).apply { text = "Save"; setOnClickListener { closeStretch(true) } })
-      addView(Button(this).apply { text = "Close"; setOnClickListener { closeStretch(false) } }) })
+      addView(Button(this@MainActivity).apply { text = "Save"; setOnClickListener { closeStretch(true) } })
+      addView(Button(this@MainActivity).apply { text = "Close"; setOnClickListener { closeStretch(false) } }) })
     stretchPanel.addView(sSeek, LinearLayout.LayoutParams(-1, -2))
     stretchPanel.addView(HorizontalScrollView(this).apply { addView(stepsRow) })
     stretchPanel.addView(delButton)
