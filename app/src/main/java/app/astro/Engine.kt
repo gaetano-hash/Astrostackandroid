@@ -352,7 +352,7 @@ object Register {
           if (u > v || (u == v && j < y * m.w + x)) peak = false
           val f = max(0f, u - med); sx += f * dx; sy += f * dy; s += f; if (u > th) lit++ }
         if (peak && lit >= 5 && round(a, m.w, j0, med, th) >= .35) out += Star(x + sx / s, y + sy / s, s.toFloat()) } } }.forEach { it.join() }
-    return parts.flatten().sortedByDescending { it.f }.take(max)
+    return parts.flatMap { it }.sortedByDescending { it.f }.take(max)
   }
   // minor / major axis of the pixels above threshold: 1 = round, near 0 = streak or cosmic ray
   private fun round(a: FloatArray, w: Int, centre: Int, med: Float, th: Float): Double {
