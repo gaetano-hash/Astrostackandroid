@@ -197,12 +197,13 @@ object Ops {
       for (j in 0 until k) for (i in 0 until k) s += m.p[c][(y * k + j) * m.w + x * k + i]
       out[c][y * w + x] = s / (k * k) }
     return Img(w, h, out) }
-  // sky fit: polynomial (degree 1 or 2) or radial basis functions (degree 3);
-  // bright samples are rejected repeatedly, protected areas are never sampled
+  // sky fit: polynomial (degree 1 or 2) or radial basis functions (degree 3, on a
+  // denser grid); bright samples are rejected repeatedly, protected areas are never sampled
   fun background(m: Img, degree: Int = 1, skip: (Float, Float) -> Boolean = { _, _ -> false }): Img {
     val b = max(4, min(25, min(m.w, m.h) / 20)); val terms = if (degree == 1) 3 else 6
+    val gx = if (degree == 3) 36 else 24; val gy = if (degree == 3) 24 else 16
     val at = ArrayList<IntArray>()
-    for (j in 0 until 16) for (i in 0 until 24) { val x = i * (m.w - b) / 23; val y = j * (m.h - b) / 15
+    for (j in 0 until gy) for (i in 0 until gx) { val x = i * (m.w - b) / (gx - 1); val y = j * (m.h - b) / (gy - 1)
       if (!skip((x + b / 2f) / m.w, (y + b / 2f) / m.h)) at += intArrayOf(x, y) }
     require(at.size >= 4 * terms) { "Protected area too large" }
     fun basis(x: Int, y: Int) = (x.toDouble() / m.w - .5).let { u -> (y.toDouble() / m.h - .5).let { v -> doubleArrayOf(1.0, u, v, u * u, u * v, v * v) } }
@@ -226,7 +227,7 @@ object Ops {
       val res = FloatArray(avg.size) { k -> val t = basis(at[k][0] + b / 2, at[k][1] + b / 2)
         var v = 0.0; for (r in 0 until terms) v += q[r] * t[r]; avg[k] - v.toFloat() }
       val mid = median(res); val sd = sigma(res, mid)
-      val next = avg.indices.filter { res[it] <= mid + sd && res[it] >= mid - 3 * sd }
+      val next = avg.indices.filter { res[it] <= mid + 2 * sd && res[it] >= mid - 3 * sd }
       if (next.size >= 3 * terms) keep = next }
     var sky = 0f  // one common sky level for all colours = neutral background
     for ((c, a) in m.p.withIndex()) {
@@ -239,10 +240,10 @@ object Ops {
         val n = keep.size
         val cu = DoubleArray(n); val cv = DoubleArray(n)
         for (k in 0 until n) { cu[k] = (at[keep[k]][0] + b / 2).toDouble() / m.w - .5; cv[k] = (at[keep[k]][1] + b / 2).toDouble() / m.h - .5 }
-        // stiffer basis (epsilon 3x the sample spacing) plus a small ridge: the
-        // surface stays smooth instead of following the noise of the samples,
-        // like Siril's RBF smoothing parameter
-        fun phi(dx: Double, dy: Double) = sqrt(dx * dx + dy * dy + .0225)
+        // stiffer basis (epsilon 3x the sample spacing of the denser grid) plus
+        // a small ridge: the surface stays smooth instead of following the noise
+        // of the samples, like Siril's RBF smoothing parameter
+        fun phi(dx: Double, dy: Double) = sqrt(dx * dx + dy * dy + .00694)
         val g = Array(n + 3) { r -> DoubleArray(n + 3) { k ->
           if (r < n && k < n) phi(cu[r] - cu[k], cv[r] - cv[k]) + (if (r == k) 1e-3 else 0.0)
           else if (r < n) if (k == n) 1.0 else if (k == n + 1) cu[r] else cv[r]
