@@ -143,7 +143,10 @@ object Ops {
         for (n in -2..2) v += kern[n + 2] * src[if (horiz) y * w + (x + n * s).coerceIn(0, w - 1) else (y + n * s).coerceIn(0, h - 1) * w + x]
         v }
       val next = blur(blur(cur, true), false)
-      for (i in out.indices) cur[i].let { v -> val det = v - next[i]; out[i] += sign(det) * max(0f, abs(det) - th[level]) }
+      // non-negative garrote: noise below the threshold goes to zero, strong
+      // coefficients (star cores, edges) pass through almost untouched
+      for (i in out.indices) { val det = cur[i] - next[i]; val ad = abs(det)
+        if (ad > th[level]) out[i] += sign(det) * (ad - th[level] * th[level] / ad) }
       if (measure) th[level] = 2f / s * sigma(FloatArray(a.size) { cur[it] - next[it] }, 0f)
       cur = next }
     for (i in out.indices) out[i] += cur[i]
@@ -165,6 +168,41 @@ object Ops {
         val res = wave(tile, w, th, false)
         tail = a.copyOfRange(max(0, y0 + rows - 32) * w, (y0 + rows) * w)
         res.copyInto(a, y0 * w, above * w, (above + rows) * w) } }
+    return m
+  }
+
+  // guided filter, self-guided: a second denoiser; it flattens grain in the sky
+  // and inside nebulosity while star cores and edges stay sharp; strips keep memory low
+  fun guided(m: Img, strength: Float = 1f): Img {
+    val w = m.w; val h = m.h; val r = 4
+    val eps = (0.012f * strength) * (0.012f * strength)
+    for ((c, a) in m.p.withIndex()) {
+      for (y0 in 0 until h step 256) {
+        Progress.at((c + y0.toFloat() / h) / m.p.size, "Smoothing")
+        val yA = max(0, y0 - r); val yB = min(h, y0 + 256 + r); val rows = yB - yA
+        val n = rows * w
+        val I = FloatArray(n) { a[(yA + it / w) * w + it % w] }
+        fun hbox(src: FloatArray): FloatArray { val out = FloatArray(n); val pre = FloatArray(w + 1)
+          for (y in 0 until rows) { pre[0] = 0f
+            for (x in 0 until w) pre[x + 1] = pre[x] + src[y * w + x]
+            for (x in 0 until w) { val lo = max(0, x - r); val hi = min(w, x + r + 1)
+              out[y * w + x] = (pre[hi] - pre[lo]) / (hi - lo) } }
+          return out }
+        fun vbox(src: FloatArray): FloatArray { val out = FloatArray(n)
+          for (x in 0 until w) { var s = 0f
+            for (y in 0 until rows) {
+              if (y == 0) { for (k in -r..r) s += src[max(0, min(rows - 1, k)) * w + x] }
+              else { s += src[min(rows - 1, y + r) * w + x] - src[max(0, y - r - 1) * w + x] }
+              out[y * w + x] = s / (min(rows - 1, y + r) - max(0, y - r) + 1) } }
+          return out }
+        val mI = vbox(hbox(I))
+        val mII = vbox(hbox(FloatArray(n) { I[it] * I[it] }))
+        val A = FloatArray(n); val B = FloatArray(n)
+        for (i in 0 until n) { val v = mII[i] - mI[i] * mI[i]; A[i] = v / (v + eps); B[i] = mI[i] * (1f - A[i]) }
+        val mA = vbox(hbox(A)); val mB = vbox(hbox(B))
+        for (i in 0 until n) I[i] = mA[i] * I[i] + mB[i]
+        val rowsOut = min(256, h - y0)
+        I.copyInto(a, y0 * w, (y0 - yA) * w, (y0 - yA + rowsOut) * w) } }
     return m
   }
 }

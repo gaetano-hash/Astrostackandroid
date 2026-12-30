@@ -15,7 +15,7 @@ class MainActivity : Activity() {
   private var dark: Master? = null; private var flat: Master? = null
   private var busy = false; private var full = true; private var note = ""
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
-  private var dn = 1; private var raw = false; private var selected = -1
+  private var dn = 1; private var dn2 = 1; private var raw = false; private var selected = -1
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var level: SeekBar; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
   private var starLayer: File? = null
@@ -67,6 +67,7 @@ class MainActivity : Activity() {
       if (f == null || !f.exists()) say("Remove stars first") else edit("Restore stars") { m -> Stars.restore(m, f) } }
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }
     button("Denoise ${dn}x") { val s = dn; dn = dn % 3 + 1; it.text = "Denoise ${dn}x"; edit("Denoise ${s}x") { Ops.denoise(it, s.toFloat()) } }
+    button("Smooth ${dn2}x") { val s = dn2; dn2 = dn2 % 3 + 1; it.text = "Smooth ${dn2}x"; edit("Smooth ${s}x") { Ops.guided(it, s.toFloat()) } }
     fun addStep(asinh: Boolean, inverse: Boolean) { if (busy) return
       chain += Step(asinh, target(), inverse); selected = -1
       refreshChain(); work("Preview") {} }
