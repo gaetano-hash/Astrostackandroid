@@ -2,6 +2,7 @@ package app.astro
 import java.io.*
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
 import kotlin.math.*
 
 object Progress { @Volatile var sink: (Float, String) -> Unit = { _, _ -> }; fun at(f: Float, s: String) = sink(f, s) }
@@ -71,10 +72,10 @@ object Pipeline {
     fun decode(i: Int): Frame { val fT = System.currentTimeMillis(); val f = File(dir, "f$i.raw")
       val s = load(i).let { m -> if (light) { calibrate(m, dark, flat); develop(m, full, f) } else { Disk.save(m, f); Size(m.w, m.h, m.p.size) } }
       return Frame(i, f, s, System.currentTimeMillis() - fT) }
-    val end = Any(); val q = ArrayBlockingQueue<Any>(2); val gate = Any(); var allow = false; var decided = false
+    val end = Any(); val q = ArrayBlockingQueue<Any>(2); val decided = CountDownLatch(1); var allow = false
     val worker = Thread {
       try { q.put(decode(0))
-        synchronized(gate) { while (!decided) gate.wait(); if (!allow) return@Thread }
+        decided.await(); if (!allow) return@Thread
         for (i in 1 until count) { if (Thread.currentThread().isInterrupted) return@Thread; q.put(decode(i)) }
         q.put(end) }
       catch (e: InterruptedException) { }
@@ -113,7 +114,7 @@ object Pipeline {
       val fr = head as Frame; process(fr)
       // two planes for the warp plus one for the concurrent decode must fit
       allow = fits(fr.s.w, fr.s.h)
-      decided = true; synchronized(gate) { gate.notifyAll() }
+      decided.countDown()
       if (allow) while (true) { val it = q.take()
         if (it === end) break
         if (it is Throwable) throw it
