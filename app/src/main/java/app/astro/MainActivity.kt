@@ -104,6 +104,12 @@ class MainActivity : Activity() {
     sharpButton = button("Sharp: off") { sharpIdx = if (sharpIdx >= 2) -1 else sharpIdx + 1
       if (sharpIdx >= 0) spotIdx = -1; syncTools() }
     button("Stretch") { if (stretchPanel.visibility == android.view.View.VISIBLE) closeStretch(false) else openStretch() }
+    // bakes the stretch into the pixels, so denoise can run on the stretched image
+    // where the grain is actually visible, then more stretch can be added
+    button("Apply stretch") { if (chain.isEmpty() && draft == null) say("No stretch to apply")
+      else edit("Apply stretch") { m -> val f = chainCurve(m)
+        if (f != null) for (a in m.p) for (i in a.indices) a[i] = f(a[i]).coerceIn(0f, 1f)
+        chain.clear(); editing = -1; draft = null; m } }
     rawButton = button(if (raw) "Raw: on" else "Raw: off") { raw = !raw
       it.text = if (raw) "Raw: on" else "Raw: off"; work("Preview") {} }
     undoButton = Button(this).also { b -> b.text = "Undo"; b.setOnClickListener { if (!busy && undoQ.isNotEmpty()) work("Undo") { undoStep() } }; bar.addView(b) }
@@ -210,6 +216,7 @@ class MainActivity : Activity() {
     thread { try { f(); val b = img?.let { bitmap(it, 2048) }
         runOnUiThread { shown = b; if (b == null) view.setImageDrawable(null) else draw(); progress.progress = 100; status.text = "$name done$note" + stretchInfo()
           rawButton.text = if (raw) "Raw: on" else "Raw: off"
+          refreshSteps()
           undoButton.text = "Undo" + if (undoQ.isEmpty()) "" else " (${undoQ.size})"
           redoButton.text = "Redo" + if (redoQ.isEmpty()) "" else " (${redoQ.size})" } }
       catch (e: Throwable) { say("$name failed: ${e.message}") }
