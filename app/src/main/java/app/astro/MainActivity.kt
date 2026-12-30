@@ -334,7 +334,7 @@ class MainActivity : Activity() {
       2 -> work("Master dark") { val keep = img; img = null; try { dark = master(uris, Norm.NONE, "dark.raw") } finally { img = keep } }
       3 -> work("Master flat") { val keep = img; img = null; try { flat = master(uris, Norm.MULTIPLICATIVE, "flat.raw") } finally { img = keep } }
       4 -> work("Stack") { backup(); starLayer = null; File(cacheDir, "stars.layer").delete()
-        try { img = stack(uris, Norm.ADDITIVE_SCALING); if (bin2) img = Ops.bin(img); chain.clear(); editing = -1; draft = null; raw = false; fitted = false; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
+        try { val s = stack(uris, Norm.ADDITIVE_SCALING); img = if (bin2) Ops.bin(s) else s; chain.clear(); editing = -1; draft = null; raw = false; fitted = false; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
       5 -> work("Save") { val m = img!!
         contentResolver.openOutputStream(uris[0])!!.use { Fits.write(m, it, chainCurve(m)) } }
       7 -> work("Save") { val m = img!!
