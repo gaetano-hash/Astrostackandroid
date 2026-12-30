@@ -191,8 +191,11 @@ object Ops {
         val n = keep.size
         val cu = DoubleArray(n); val cv = DoubleArray(n)
         for (k in 0 until n) { cu[k] = (at[keep[k]][0] + b / 2).toDouble() / m.w - .5; cv[k] = (at[keep[k]][1] + b / 2).toDouble() / m.h - .5 }
-        fun phi(dx: Double, dy: Double) = sqrt(dx * dx + dy * dy + .0025)
-        val g = Array(n + 1) { r -> DoubleArray(n + 1) { k -> if (r == n && k == n) 0.0 else if (r == n || k == n) 1.0 else phi(cu[r] - cu[k], cv[r] - cv[k]) } }
+        // stiffer basis (epsilon 3x the sample spacing) plus a small ridge: the
+        // surface stays smooth instead of following the noise of the samples,
+        // like Siril's RBF smoothing parameter
+        fun phi(dx: Double, dy: Double) = sqrt(dx * dx + dy * dy + .0225)
+        val g = Array(n + 1) { r -> DoubleArray(n + 1) { k -> if (r == n && k == n) 0.0 else if (r == n || k == n) 1.0 else phi(cu[r] - cu[k], cv[r] - cv[k]) + (if (r == k) 1e-3 else 0.0) } }
         val rhs = DoubleArray(n + 1)
         for (i in 0 until n) rhs[i] = vals[keep[i]].toDouble()
         for (col in 0..n) {
