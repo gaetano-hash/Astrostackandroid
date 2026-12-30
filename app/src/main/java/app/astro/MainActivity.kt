@@ -20,7 +20,7 @@ class MainActivity : Activity() {
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
   private var starLayer: File? = null
   // stretch is a non-destructive chain of steps applied to the linear image at preview and export
-  private class Step(val asinh: Boolean, val target: Float, val inverse: Boolean)
+  private class Step(val kind: Int, val target: Float)
   private val chain = ArrayList<Step>()
   private lateinit var rawButton: Button
   // history: up to depth saved states on disk, undo and redo
@@ -74,48 +74,50 @@ class MainActivity : Activity() {
     root.addView(HorizontalScrollView(this).apply { addView(bar) })
     setContentView(root)
   }
+  private fun stepName(k: Int) = when (k) { 1 -> "asinh"; 2 -> "bp"; else -> "MTF" }
   private fun stretchInfo() = if (chain.isEmpty()) "" else " · stretch " + chain.joinToString(" ") {
-    (if (it.inverse) "inv " else "") + (if (it.asinh) "asinh" else "mtf") + " " + (it.target * 100).toInt() }
-  // each step moves the background a fraction of what is left towards white (or
-  // towards black if inverse), so steps always cumulate instead of overwriting
+    stepName(it.kind) + " " + (it.target * 100).toInt() }
+  // MTF and asinh steps move the background a fraction of what is left towards
+  // white; black point steps clip everything below the level and rescale
   private fun chainCurve(m: Img): ((Float) -> Float)? {
-    if (raw || chain.isEmpty()) return null
+    if (raw || (chain.isEmpty() && draft == null)) return null
     val s = maxOf(1, maxOf(m.w, m.h) / 256); val w = m.w / s; val h = m.h / s
     val sample = Img(w, h, Array(m.p.size) { c -> FloatArray(w * h) { i -> m.p[c][(i / w) * s * m.w + (i % w) * s] } })
     val funcs = ArrayList<(Float) -> Float>()
     for (st in chain.toList() + listOfNotNull(draft)) {
-      val l = sample.p.map { median(it) }.average().toFloat()
-      val t = if (st.inverse) l * (1f - st.target) else l + st.target * (1f - l)
-      if (t <= 0f || t >= 1f) continue
-      val f = if (st.asinh) Ops.asinhCurve(sample, t) else Ops.curve(sample, t)
+      val f: (Float) -> Float
+      if (st.kind == 2) { val bp = st.target.coerceIn(0.02f, 0.98f)
+        f = { v -> ((v - bp) / (1f - bp)).coerceIn(0f, 1f) } }
+      else { val l = sample.p.map { median(it) }.average().toFloat()
+        val t = l + st.target * (1f - l)
+        if (t <= 0f || t >= 1f) continue
+        f = if (st.kind == 1) Ops.asinhCurve(sample, t) else Ops.curve(sample, t) }
       funcs += f
       for (a in sample.p) for (i in a.indices) a[i] = f(a[i]) }
     return { x -> var v = x; for (f in funcs) v = f(v); v } }
   // stretch dialog: choose a type, try it live with the slider, save the step only when happy
   private fun askStretch() { if (img == null) return
     val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    val types = listOf("MTF", "asinh", "inv MTF", "inv asinh")
+    val types = listOf("MTF", "asinh", "Black point")
     val spin = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, types).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) } }
     val seek = SeekBar(this).apply { max = 98; progress = 25 }
     val value = TextView(this)
     val steps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
     val del = Button(this).apply { text = "Delete step"; visibility = android.view.View.GONE }
     val syncing = booleanArrayOf(false)
-    fun pair(p: Int) = Pair(p == 1 || p == 3, p >= 2)
     fun strength() = seek.progress.coerceAtLeast(2) / 100f
     fun upd() { if (syncing[0]) return
-      val (a, inv) = pair(spin.selectedItemPosition)
-      if (editing in chain.indices) chain[editing] = Step(a, strength(), inv) else draft = Step(a, strength(), inv)
-      value.text = "Strength " + seek.progress + "%"
+      if (editing in chain.indices) chain[editing] = Step(spin.selectedItemPosition, strength()) else draft = Step(spin.selectedItemPosition, strength())
+      value.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + seek.progress + "%"
       work("Preview") {} }
     fun refreshSteps() { steps.removeAllViews()
       for ((i, st) in chain.withIndex()) steps.addView(Button(this).also { b ->
         b.textSize = 10f
-        b.text = (if (i == editing) "> " else "") + (i + 1) + " " + (if (st.inverse) "inv " else "") + (if (st.asinh) "asinh" else "MTF") + " " + (st.target * 100).toInt()
+        b.text = (if (i == editing) "> " else "") + (i + 1) + " " + stepName(st.kind) + " " + (st.target * 100).toInt()
         b.setOnClickListener {
           if (editing == i) { editing = -1; del.visibility = android.view.View.GONE; upd() }
           else { editing = i; val s = chain[i]; syncing[0] = true
-            spin.setSelection(if (s.inverse) { if (s.asinh) 3 else 2 } else { if (s.asinh) 1 else 0 })
+            spin.setSelection(s.kind)
             seek.progress = (s.target * 100).toInt(); syncing[0] = false
             draft = null; del.visibility = android.view.View.VISIBLE }
           refreshSteps(); work("Preview") {} } }) }
@@ -136,7 +138,7 @@ class MainActivity : Activity() {
     val dlg = android.app.AlertDialog.Builder(this).setTitle("Stretch").setView(box)
       .setPositiveButton("Save") { _, _ ->
         if (editing in chain.indices) editing = -1
-        else { val (a, inv) = pair(spin.selectedItemPosition); chain += Step(a, strength(), inv) }
+        else chain += Step(spin.selectedItemPosition, strength())
         draft = null }
       .setNegativeButton("Close", null).create()
     dlg.setOnDismissListener { draft = null; editing = -1; work("Preview") {} }
