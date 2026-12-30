@@ -395,12 +395,24 @@ object Register {
   }
   fun match(ref: List<Star>, frm: List<Star>, tol: Double = .02, n: Int = 20, hit: Double = 2.5, need: Int = 6): Xf? {
     var best = emptyList<Pair<Star, Star>>(); val ft = tris(frm, n).sortedBy { it.r1 }; val keys = DoubleArray(ft.size) { ft[it].r1 }
+    // the frame stars go into cells of side hit, so the hit test looks only at
+    // the 3x3 neighbourhood instead of scanning the whole star list for every
+    // reference star of every candidate triangle pair
+    val cells = HashMap<Long, ArrayList<Star>>()
+    for (s in frm) cells.getOrPut((s.x / hit).toLong() * 0x100000L + (s.y / hit).toLong()) { ArrayList() }.add(s)
+    fun hit1(ux: Double, uy: Double): Star? { var b: Star? = null; var bd = hit * hit
+      val cx = (ux / hit).toLong(); val cy = (uy / hit).toLong()
+      for (dy in -1L..1L) for (dx in -1L..1L) { val l = cells[(cx + dx) * 0x100000L + cy + dy] ?: continue
+        for (s in l) { val d = (s.x - ux) * (s.x - ux) + (s.y - uy) * (s.y - uy)
+          if (d < bd) { bd = d; b = s } } }
+      return b }
     for (r in tris(ref, n)) {
       var k = keys.binarySearch(r.r1 - .004).let { if (it < 0) -it - 1 else it }
       while (k < ft.size && keys[k] <= r.r1 + .004) { val f = ft[k++]
       if (abs(r.r2 - f.r2) > .004) continue
       val t = fit(r.v.zip(f.v)); if (abs(hypot(t.a, t.b) - 1) > tol) continue
-      val hits = ref.mapNotNull { s -> frm.firstOrNull { hypot(it.x - t.x(s.x, s.y), it.y - t.y(s.x, s.y)) < hit }?.let { s to it } }
+      val hits = ref.mapNotNull { s -> val ux = t.x(s.x, s.y); val uy = t.y(s.x, s.y)
+        hit1(ux, uy)?.let { s to it } }
       if (hits.size > best.size) best = hits
       if (best.size >= min(ref.size, frm.size) * .7 && best.size >= 8) return fit(best) } }
     return if (best.size >= need) fit(best) else null
@@ -436,7 +448,11 @@ object Stacker {
   private fun reject(v: FloatArray, count: Int, w: FloatArray): Float {
     var n = count
     while (n > 3) {
-      v.sort(0, n); val med = (v[(n - 1) / 2] + v[n / 2]) / 2
+      if (n > 32) v.sort(0, n)
+      else for (q in 1 until n) { val x = v[q]; var j = q - 1
+        while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j-- }
+        v[j + 1] = x }
+      val med = (v[(n - 1) / 2] + v[n / 2]) / 2
       v.copyInto(w, 0, 0, n); var s = sd(w, n); var it = 0
       do { val s0 = s; for (i in 0 until n) w[i] = w[i].coerceIn(med - 1.5f * s, med + 1.5f * s)
         s = 1.134f * sd(w, n) } while (abs(s - s0) > s0 * .0005f && ++it < 50)
@@ -462,10 +478,15 @@ object Stacker {
         val strips = src.map { f -> val b = ByteArray(rows * w * 4); f.seek((ch.toLong() * h + y0) * w * 4); f.readFully(b)
           java.nio.ByteBuffer.wrap(b).asFloatBuffer() }
         val total = rows * w; val chunks = cores * 4
-        parallel(chunks) { b -> val v = FloatArray(files.size); val tmp = FloatArray(files.size)
-          val lo = total * b / chunks; val hi = total * (b + 1) / chunks
-          for (i in lo until hi) {
-            var n = 0; for ((k, s) in strips.withIndex()) { val x = s.get(i); if (!x.isNaN()) v[n++] = x * gain[k] - off[k] }
+        parallel(chunks) { b -> val lo = total * b / chunks; val hi = total * (b + 1) / chunks; val len = hi - lo
+          val v = FloatArray(files.size); val tmp = FloatArray(files.size)
+          // one bulk read per frame into a cache-resident block: the per-pixel
+          // loop then works on small local arrays instead of scattering one
+          // read across every frame's buffer for every single pixel
+          val buf = Array(files.size) { k -> val d = strips[k].duplicate(); d.position(lo)
+            val a = FloatArray(len); d.get(a, 0, len); a }
+          for (i in lo until hi) { val o = i - lo
+            var n = 0; for (k in buf.indices) { val x = buf[k][o]; if (!x.isNaN()) v[n++] = x * gain[k] - off[k] }
             if (n > 0) out[ch][y0 * w + i] = reject(v, n, tmp) } }
       }
     }
