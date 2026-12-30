@@ -16,7 +16,7 @@ class MainActivity : Activity() {
   private var busy = false; private var full = true; private var note = ""
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
   private var dn = 1; private var dn2 = 1; private var raw = false; private var editing = -1; private var draft: Step? = null
-  private var spotIdx = -1; private var sharpIdx = -1; private var syncing = false; private var fitted = false
+  private var spotIdx = -1; private var sharpIdx = -1; private var syncing = false; private var fitted = false; private var bin2 = false
   private val zoom = Matrix(); private val spotFracs = floatArrayOf(0.015f, 0.03f, 0.06f)
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
@@ -85,6 +85,7 @@ class MainActivity : Activity() {
     button("Darks") { pick(2, true) }
     button("Flats") { pick(3, true) }
     button("Stack lights") { pick(4, true) }
+    button("Bin: 1x") { bin2 = !bin2; it.text = if (bin2) "Bin: 2x" else "Bin: 1x" }
     button("Protect: off") { protect = !protect; it.text = if (protect) "Protect: on" else "Protect: off"; draw() }
       .setOnLongClickListener { areas.clear(); draw(); true }
     button("Sky: plane") { degree = if (degree >= 3) 1 else degree + 1
@@ -158,8 +159,9 @@ class MainActivity : Activity() {
     val sample = Img(w, h, Array(m.p.size) { c -> FloatArray(w * h) { i -> m.p[c][(i / w) * s * m.w + (i % w) * s] } })
     val funcs = ArrayList<(Float) -> Float>()
     for (st in chain.toList() + listOfNotNull(draft)) {
+      if (st.target <= 0.005f) continue   // 0% means no change
       val f: (Float) -> Float
-      if (st.kind == 2) { val bp = st.target.coerceIn(0.02f, 0.98f)
+      if (st.kind == 2) { val bp = st.target.coerceAtMost(0.98f)
         f = { v -> ((v - bp) / (1f - bp)).coerceIn(0f, 1f) } }
       else { val l = sample.p.map { median(it) }.average().toFloat()
         val t = l + st.target * (1f - l)
@@ -170,24 +172,26 @@ class MainActivity : Activity() {
     return { x -> var v = x; for (f in funcs) v = f(v); v } }
   // stretch controls docked at the bottom: the image stays visible while trying
   private fun openStretch() { editing = -1; draft = null; delButton.visibility = android.view.View.GONE
-    refreshSteps(); stretchPanel.visibility = android.view.View.VISIBLE; updStretch() }
+    refreshSteps(); stretchPanel.visibility = android.view.View.VISIBLE
+    sValue.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + sSeek.progress + "% (new step)" }
   private fun closeStretch(save: Boolean) {
     if (save) { if (editing in chain.indices) editing = -1
-      else chain += Step(spin.selectedItemPosition, sStrength()) }
+      else if (sStrength() > 0f) chain += Step(spin.selectedItemPosition, sStrength()) }
     draft = null; editing = -1; stretchPanel.visibility = android.view.View.GONE
     work("Preview") {} }
-  private fun sStrength() = sSeek.progress.coerceAtLeast(2) / 100f
+  private fun sStrength() = sSeek.progress / 100f
   private fun updStretch() { if (syncing) return
+    sValue.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + sSeek.progress + "%" +
+      (if (editing in chain.indices) " (editing step " + (editing + 1) + ")" else " (new step)")
     if (editing in chain.indices) chain[editing] = Step(spin.selectedItemPosition, sStrength())
     else draft = Step(spin.selectedItemPosition, sStrength())
-    sValue.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + sSeek.progress + "%"
     work("Preview") {} }
   private fun refreshSteps() { stepsRow.removeAllViews()
     for ((i, st) in chain.withIndex()) stepsRow.addView(Button(this).also { b ->
       b.textSize = 10f
       b.text = (if (i == editing) "> " else "") + (i + 1) + " " + stepName(st.kind) + " " + (st.target * 100).toInt()
       b.setOnClickListener {
-        if (editing == i) { editing = -1; delButton.visibility = android.view.View.GONE; updStretch() }
+        if (editing == i) { editing = -1; delButton.visibility = android.view.View.GONE; draft = null }
         else { editing = i; val s = chain[i]; syncing = true
           spin.setSelection(s.kind); sSeek.progress = (s.target * 100).toInt(); syncing = false
           draft = null; delButton.visibility = android.view.View.VISIBLE }
@@ -311,7 +315,7 @@ class MainActivity : Activity() {
       2 -> work("Master dark") { val keep = img; img = null; try { dark = master(uris, Norm.NONE, "dark.raw") } finally { img = keep } }
       3 -> work("Master flat") { val keep = img; img = null; try { flat = master(uris, Norm.MULTIPLICATIVE, "flat.raw") } finally { img = keep } }
       4 -> work("Stack") { backup(); starLayer = null; File(cacheDir, "stars.layer").delete()
-        try { img = stack(uris, Norm.ADDITIVE_SCALING); chain.clear(); editing = -1; draft = null; raw = false; fitted = false; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
+        try { img = stack(uris, Norm.ADDITIVE_SCALING); if (bin2) img = Ops.bin(img); chain.clear(); editing = -1; draft = null; raw = false; fitted = false; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
       5 -> work("Save") { val m = img!!
         contentResolver.openOutputStream(uris[0])!!.use { Fits.write(m, it, chainCurve(m)) } }
       7 -> work("Save") { val m = img!!

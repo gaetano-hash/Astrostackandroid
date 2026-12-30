@@ -159,6 +159,15 @@ object Ops {
           val i = (y0 + y) * m.w + x0 + x; val j = y * tw + x
           m.p[c][i] = m.p[c][i] + 0.8f * w * (m.p[c][i] - blur[j]) } } }
     return m }
+  // 2x2 binning: average of each block, quarter size, about double SNR per pixel
+  fun bin(m: Img, k: Int = 2): Img {
+    val w = m.w / k; val h = m.h / k
+    val out = Array(m.p.size) { c -> FloatArray(w * h) }
+    for (c in m.p.indices) for (y in 0 until h) for (x in 0 until w) {
+      var s = 0f
+      for (j in 0 until k) for (i in 0 until k) s += m.p[c][(y * k + j) * m.w + x * k + i]
+      out[c][y * w + x] = s / (k * k) }
+    return Img(w, h, out) }
   // sky fit: polynomial (degree 1 or 2) or radial basis functions (degree 3);
   // bright samples are rejected repeatedly, protected areas are never sampled
   fun background(m: Img, degree: Int = 1, skip: (Float, Float) -> Boolean = { _, _ -> false }): Img {
