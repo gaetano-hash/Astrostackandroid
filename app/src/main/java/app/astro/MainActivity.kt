@@ -91,7 +91,8 @@ class MainActivity : Activity() {
     for (st in chain.toList()) {
       val f = if (st.inverse) (if (st.asinh) Ops.asinhInverse(sample, st.target) else Ops.mtfInverse(sample, st.target))
         else (if (st.asinh) Ops.asinhCurve(sample, st.target) else Ops.curve(sample, st.target))
-      funcs += f; sample.map(f) }
+      funcs += f
+      for (a in sample.p) for (i in a.indices) a[i] = f(a[i]) }
     return { x -> var v = x; for (f in funcs) v = f(v); v } }
   private fun say(s: String) = runOnUiThread { status.text = s }
   private fun draw() { val b = shown ?: return
