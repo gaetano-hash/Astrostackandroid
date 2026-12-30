@@ -12,6 +12,16 @@ fun median(a: FloatArray): Float { val s = max(1, a.size / 100000)
 fun sigma(a: FloatArray, m: Float): Float { val s = max(1, a.size / 100000)
   return 1.4826f * median(FloatArray((a.size + s - 1) / s) { abs(a[it * s] - m) }) }
 
+// runs f on chunk indices 0..n-1 using all cores; the chunks are small, so on
+// big.LITTLE phones the fast cores simply take more of them instead of every
+// core waiting for the slowest one with an equal share
+internal fun parallel(n: Int, f: (Int) -> Unit) {
+  val cores = Runtime.getRuntime().availableProcessors()
+  if (cores <= 1 || n <= 0) { for (i in 0 until n) f(i); return }
+  val next = java.util.concurrent.atomic.AtomicInteger()
+  (0 until cores).map { kotlin.concurrent.thread {
+    while (true) { val i = next.getAndIncrement(); if (i >= n) break; f(i) } } }.forEach { it.join() } }
+
 object Fits {
   fun read(input: InputStream): Img {
     val d = DataInputStream(BufferedInputStream(input)); val k = HashMap<String, String>()
@@ -340,18 +350,19 @@ class Xf(val a: Double, val b: Double, val tx: Double, val ty: Double) {
 object Register {
   fun stars(m: Img, max: Int = 40): List<Star> {
     val a = m.p[if (m.p.size > 1) 1 else 0]; val med = median(a); val th = med + 5 * sigma(a, med)
-    // detection only reads the plane, so row bands run in parallel on all cores
-    val cores = Runtime.getRuntime().availableProcessors()
-    val parts = Array(cores) { ArrayList<Star>() }
-    (0 until cores).map { t -> kotlin.concurrent.thread {
-      val out = parts[t]
-      for (y in 5 + t until m.h - 5 step cores) for (x in 5 until m.w - 5) {
+    // contiguous row bands with work stealing: fast cores take more bands, and
+    // each band streams its own rows instead of striding over the whole plane
+    val bands = maxOf(1, Runtime.getRuntime().availableProcessors() * 4)
+    val parts = Array(bands) { ArrayList<Star>() }
+    parallel(bands) { b -> val out = parts[b]
+      val yLo = 5 + (m.h - 10) * b / bands; val yHi = 5 + (m.h - 10) * (b + 1) / bands
+      for (y in yLo until yHi) for (x in 5 until m.w - 5) {
         val j0 = y * m.w + x; val v = a[j0]; if (v <= th || v < a[j0 - 1] || v < a[j0 + 1] || v < a[j0 - m.w] || v < a[j0 + m.w]) continue
         var peak = true; var sx = 0.0; var sy = 0.0; var s = 0.0; var lit = 0
         for (dy in -4..4) for (dx in -4..4) { val j = (y + dy) * m.w + x + dx; val u = a[j]
           if (u > v || (u == v && j < y * m.w + x)) peak = false
           val f = max(0f, u - med); sx += f * dx; sy += f * dy; s += f; if (u > th) lit++ }
-        if (peak && lit >= 5 && round(a, m.w, j0, med, th) >= .35) out += Star(x + sx / s, y + sy / s, s.toFloat()) } } }.forEach { it.join() }
+        if (peak && lit >= 5 && round(a, m.w, j0, med, th) >= .35) out += Star(x + sx / s, y + sy / s, s.toFloat()) } }
     return parts.flatMap { it }.sortedByDescending { it.f }.take(max)
   }
   // minor / major axis of the pixels above threshold: 1 = round, near 0 = streak or cosmic ray
@@ -398,16 +409,15 @@ object Register {
   // and writes stream through cache instead of striding across all cores
   fun warp(m: Img, t: Xf): Img {
     val w = m.w; val h = m.h
-    val cores = Runtime.getRuntime().availableProcessors(); val total = w * h; val block = (total + cores - 1) / cores
+    val total = w * h; val chunks = maxOf(1, Runtime.getRuntime().availableProcessors() * 4); val step = (total + chunks - 1) / chunks
     for (c in m.p.indices) { val a = m.p[c]; val out = FloatArray(a.size)
-      (0 until cores).map { th -> kotlin.concurrent.thread {
-        val lo = th * block; val hi = minOf(total, lo + block)
+      parallel(chunks) { ch -> val lo = ch * step; val hi = minOf(total, lo + step)
         for (i in lo until hi) {
           val x = (i % w).toDouble(); val y = (i / w).toDouble(); val u = t.x(x, y); val v = t.y(x, y)
           val x0 = floor(u).toInt(); val y0 = floor(v).toInt()
           out[i] = if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) Float.NaN else {
             val fx = (u - x0).toFloat(); val fy = (v - y0).toFloat(); val j = y0 * w + x0
-            (a[j] * (1 - fx) + a[j + 1] * fx) * (1 - fy) + (a[j + w] * (1 - fx) + a[j + w + 1] * fx) * fy } } } }.forEach { it.join() }
+            (a[j] * (1 - fx) + a[j + 1] * fx) * (1 - fy) + (a[j + w] * (1 - fx) + a[j + w + 1] * fx) * fy } } }
       m.p[c] = out }
     return m }
 }
@@ -451,13 +461,12 @@ object Stacker {
         Progress.at(.7f + .3f * (ch * h + y0) / (c * h), "Combining ${files.size} frames")
         val strips = src.map { f -> val b = ByteArray(rows * w * 4); f.seek((ch.toLong() * h + y0) * w * 4); f.readFully(b)
           java.nio.ByteBuffer.wrap(b).asFloatBuffer() }
-        val total = rows * w; val block = (total + cores - 1) / cores
-        (0 until cores).map { t -> kotlin.concurrent.thread {
-          val v = FloatArray(files.size); val tmp = FloatArray(files.size)
-          val lo = t * block; val hi = minOf(total, lo + block)
+        val total = rows * w; val chunks = cores * 4
+        parallel(chunks) { b -> val v = FloatArray(files.size); val tmp = FloatArray(files.size)
+          val lo = total * b / chunks; val hi = total * (b + 1) / chunks
           for (i in lo until hi) {
             var n = 0; for ((k, s) in strips.withIndex()) { val x = s.get(i); if (!x.isNaN()) v[n++] = x * gain[k] - off[k] }
-            if (n > 0) out[ch][y0 * w + i] = reject(v, n, tmp) } } }.forEach { it.join() }
+            if (n > 0) out[ch][y0 * w + i] = reject(v, n, tmp) } }
       }
     }
     src.forEach { it.close() }; return Img(w, h, out)

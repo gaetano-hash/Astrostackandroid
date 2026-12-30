@@ -57,14 +57,19 @@ object Pipeline {
     return Size(w, h, 3)
   }
 
+  // where the last stack spent its time, shown in the status line when it ends
+  var timing = ""
   fun stack(count: Int, load: (Int) -> Img, norm: Norm, dark: Master?, flat: Master?, full: Boolean, dir: File): Img {
     val light = norm == Norm.ADDITIVE_SCALING; val files = ArrayList<File>(); val stats = ArrayList<List<Pair<Float, Float>>>()
     var ref = emptyList<Star>(); var size: Size? = null
+    var tLoad = 0L; var tReg = 0L; var lastMs = 0L; val t0 = System.currentTimeMillis()
     try {
       for (i in 0 until count) {
-        Progress.at(i * .7f / count, "Frame ${i + 1}/$count")
+        Progress.at(i * .7f / count, "Frame " + (i + 1) + "/" + count + (if (lastMs > 0) " · last " + lastMs / 1000.0 + " s" else ""))
+        val fT = System.currentTimeMillis()
         val f = File(dir, "f$i.raw"); files += f
         val s = load(i).let { m -> if (light) { calibrate(m, dark, flat); develop(m, full, f) } else { Disk.save(m, f); Size(m.w, m.h, m.p.size) } }
+        val lT = System.currentTimeMillis(); tLoad += lT - fT
         val first = size ?: s.also { size = it }
         require(s.w == first.w && s.h == first.h && s.c == first.c) { "Frame sizes differ" }
         if (i == 0) require(dir.usableSpace > f.length() * count) { "Not enough free storage (${f.length() * count shr 20} MB needed)" }
@@ -81,10 +86,14 @@ object Pipeline {
             if (t == null) { files.remove(f); f.delete(); continue }
             RandomAccessFile(f, "rw").use { r -> for (c in 0 until s.c) {
               val a = Register.warp(Img(s.w, s.h, arrayOf(Disk.plane(f, c, n))), t).p[0]; Disk.write(r, c.toLong() * n, a, 0, n) } } } }
+        lastMs = System.currentTimeMillis() - fT; tReg += lastMs - (lT - fT)
         stats += level
       }
       val s = size ?: error("No frames")
-      return Stacker.combine(files, stats, s.w, s.h, s.c, norm)
+      val cT = System.currentTimeMillis()
+      val img = Stacker.combine(files, stats, s.w, s.h, s.c, norm)
+      timing = " · stack " + (System.currentTimeMillis() - t0) / 1000 + " s: load " + tLoad / 1000 + ", register " + tReg / 1000 + ", combine " + (System.currentTimeMillis() - cT) / 1000
+      return img
     } finally { files.forEach { it.delete() } }
   }
 }
