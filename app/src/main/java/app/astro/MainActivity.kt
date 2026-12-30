@@ -16,6 +16,8 @@ class MainActivity : Activity() {
   private var busy = false; private var full = true; private var note = ""
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
   private var dn = 1; private var dn2 = 1; private var raw = false; private var editing = -1; private var draft: Step? = null
+  private var spotIdx = -1; private var syncing = false; private var fitted = false
+  private val zoom = Matrix(); private val spotFracs = floatArrayOf(0.015f, 0.03f, 0.06f)
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
   private var starLayer: File? = null
@@ -23,6 +25,8 @@ class MainActivity : Activity() {
   private class Step(val kind: Int, val target: Float)
   private val chain = ArrayList<Step>()
   private lateinit var rawButton: Button
+  private lateinit var stretchPanel: LinearLayout; private lateinit var spin: Spinner; private lateinit var sSeek: SeekBar
+  private lateinit var sValue: TextView; private lateinit var stepsRow: LinearLayout; private lateinit var delButton: Button
   // history: up to depth saved states on disk, undo and redo
   private class Snap(val w: Int, val h: Int, val c: Int)
   private val undoQ = ArrayDeque<Snap>(); private val redoQ = ArrayDeque<Snap>()
@@ -33,14 +37,45 @@ class MainActivity : Activity() {
     val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true }
     status = TextView(this).apply { text = "Open an image or stack lights (memory limit ${Runtime.getRuntime().maxMemory() shr 20} MB)" }
     progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-    view = ImageView(this); var sx = 0f; var sy = 0f
+    view = ImageView(this).apply { scaleType = ImageView.ScaleType.MATRIX }
+    var sx = 0f; var sy = 0f; var ox = 0f; var oy = 0f; var mode = 0; var dist = 1f; var mx = 0f; var my = 0f
+    var moved = 0f; var down = 0L; var lastTap = 0L
     view.setOnTouchListener { _, e -> val b = shown
-      if (!protect || b == null) false else {
-        val inv = Matrix(); view.imageMatrix.invert(inv); val p = floatArrayOf(e.x, e.y); inv.mapPoints(p)
-        val x = p[0] / b.width; val y = p[1] / b.height
-        if (e.action == MotionEvent.ACTION_DOWN) { sx = x; sy = y }
-        if (e.action == MotionEvent.ACTION_UP) { areas += RectF(minOf(sx, x), minOf(sy, y), maxOf(sx, x), maxOf(sy, y)); draw() }
-        true } }
+      if (b == null) false else {
+        fun bmp(vx: Float, vy: Float): FloatArray { val inv = Matrix(); zoom.invert(inv); val p = floatArrayOf(vx, vy); inv.mapPoints(p); return p }
+        when (e.actionMasked) {
+          MotionEvent.ACTION_DOWN -> { mode = 1; ox = e.x; oy = e.y; sx = e.x; sy = e.y; moved = 0f; down = System.currentTimeMillis(); true }
+          MotionEvent.ACTION_POINTER_DOWN -> { if (e.pointerCount == 2) { mode = 2
+              val dx = e.getX(0) - e.getX(1); val dy = e.getY(0) - e.getY(1)
+              dist = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+              mx = (e.getX(0) + e.getX(1)) / 2f; my = (e.getY(0) + e.getY(1)) / 2f }; true }
+          MotionEvent.ACTION_MOVE -> {
+            if (mode == 2 && e.pointerCount >= 2) {
+              val dx = e.getX(0) - e.getX(1); val dy = e.getY(0) - e.getY(1)
+              val d = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+              val nx = (e.getX(0) + e.getX(1)) / 2f; val ny = (e.getY(0) + e.getY(1)) / 2f
+              zoom.postScale(d / dist, d / dist, mx, my); zoom.postTranslate(nx - mx, ny - my)
+              dist = d; mx = nx; my = ny; view.imageMatrix = zoom }
+            else if (mode == 1) {
+              moved = maxOf(moved, Math.hypot((e.x - sx).toDouble(), (e.y - sy).toDouble()).toFloat())
+              if (!protect) { zoom.postTranslate(e.x - ox, e.y - oy); view.imageMatrix = zoom }
+              ox = e.x; oy = e.y }
+            true }
+          MotionEvent.ACTION_POINTER_UP -> { mode = 1; ox = e.x; oy = e.y; true }
+          MotionEvent.ACTION_UP -> { val tap = moved < 24f && System.currentTimeMillis() - down < 400
+            if (tap) {
+              if (System.currentTimeMillis() - lastTap < 350) { lastTap = 0; fitMatrix() }
+              else { lastTap = System.currentTimeMillis()
+                if (spotIdx >= 0 && img != null) { val p = bmp(e.x, e.y); val m = img!!
+                  val fx = (p[0] / b.width * m.w).toInt().coerceIn(0, m.w - 1)
+                  val fy = (p[1] / b.height * m.h).toInt().coerceIn(0, m.h - 1)
+                  edit("Spot fix") { mm -> Ops.spot(mm, fx, fy, spotFracs[spotIdx]) } } } }
+            else if (protect) { val p0 = bmp(sx, sy); val p1 = bmp(e.x, e.y)
+              areas += RectF(minOf(p0[0], p1[0]) / b.width, minOf(p0[1], p1[1]) / b.height,
+                maxOf(p0[0], p1[0]) / b.width, maxOf(p0[1], p1[1]) / b.height)
+              draw() }
+            mode = 0; true }
+          else -> true } } }
     val bar = LinearLayout(this)
     fun button(t: String, f: (Button) -> Unit) = Button(this).also { b -> b.text = t; b.setOnClickListener { if (!busy) f(b) }; bar.addView(b) }
     button("Open") { pick(1, false) }
@@ -61,7 +96,9 @@ class MainActivity : Activity() {
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }
     button("Denoise ${dn}x") { val s = dn; dn = dn % 3 + 1; it.text = "Denoise ${dn}x"; edit("Denoise ${s}x") { Ops.denoise(it, s.toFloat()) } }
     button("Smooth ${dn2}x") { val s = dn2; dn2 = dn2 % 3 + 1; it.text = "Smooth ${dn2}x"; edit("Smooth ${s}x") { Ops.guided(it, s.toFloat()) } }
-    button("Stretch") { askStretch() }
+    button("Spot: off") { spotIdx = if (spotIdx >= 2) -1 else spotIdx + 1
+      it.text = if (spotIdx < 0) "Spot: off" else "Spot: " + listOf("S", "M", "L")[spotIdx] }
+    button("Stretch") { if (stretchPanel.visibility == android.view.View.VISIBLE) closeStretch(false) else openStretch() }
     rawButton = button(if (raw) "Raw: on" else "Raw: off") { raw = !raw
       it.text = if (raw) "Raw: on" else "Raw: off"; work("Preview") {} }
     undoButton = Button(this).also { b -> b.text = "Undo"; b.setOnClickListener { if (!busy && undoQ.isNotEmpty()) work("Undo") { undoStep() } }; bar.addView(b) }
@@ -72,6 +109,28 @@ class MainActivity : Activity() {
     root.addView(status); root.addView(progress, LinearLayout.LayoutParams(-1, -2))
     root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
     root.addView(HorizontalScrollView(this).apply { addView(bar) })
+    spin = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, listOf("MTF", "asinh", "Black point")).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) } }
+    spin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+      override fun onNothingSelected(p: AdapterView<*>?) {}
+      override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) { if (!syncing && stretchPanel.visibility == android.view.View.VISIBLE) updStretch() } }
+    sSeek = SeekBar(this).apply { max = 98; progress = 25
+      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(b: SeekBar, p: Int, u: Boolean) { if (stretchPanel.visibility == android.view.View.VISIBLE) updStretch() }
+        override fun onStartTrackingTouch(b: SeekBar) {}
+        override fun onStopTrackingTouch(b: SeekBar) { updStretch() } }) }
+    sValue = TextView(this)
+    stepsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    delButton = Button(this).apply { text = "Delete step"; visibility = android.view.View.GONE
+      setOnClickListener { if (editing in chain.indices) { chain.removeAt(editing); editing = -1; delButton.visibility = android.view.View.GONE; refreshSteps(); work("Preview") {} } } }
+    stretchPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
+    stretchPanel.addView(LinearLayout(this).apply {
+      addView(spin, LinearLayout.LayoutParams(0, -2, 1f)); addView(sValue)
+      addView(Button(this).apply { text = "Save"; setOnClickListener { closeStretch(true) } })
+      addView(Button(this).apply { text = "Close"; setOnClickListener { closeStretch(false) } }) })
+    stretchPanel.addView(sSeek, LinearLayout.LayoutParams(-1, -2))
+    stretchPanel.addView(HorizontalScrollView(this).apply { addView(stepsRow) })
+    stretchPanel.addView(delButton)
+    root.addView(stretchPanel)
     setContentView(root)
   }
   private fun stepName(k: Int) = when (k) { 1 -> "asinh"; 2 -> "bp"; else -> "MTF" }
@@ -95,60 +154,42 @@ class MainActivity : Activity() {
       funcs += f
       for (a in sample.p) for (i in a.indices) a[i] = f(a[i]) }
     return { x -> var v = x; for (f in funcs) v = f(v); v } }
-  // stretch dialog: choose a type, try it live with the slider, save the step only when happy
-  private fun askStretch() { if (img == null) return
-    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    val types = listOf("MTF", "asinh", "Black point")
-    val spin = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, types).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) } }
-    val seek = SeekBar(this).apply { max = 98; progress = 25 }
-    val value = TextView(this)
-    val steps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    val del = Button(this).apply { text = "Delete step"; visibility = android.view.View.GONE }
-    val syncing = booleanArrayOf(false)
-    fun strength() = seek.progress.coerceAtLeast(2) / 100f
-    fun upd() { if (syncing[0]) return
-      if (editing in chain.indices) chain[editing] = Step(spin.selectedItemPosition, strength()) else draft = Step(spin.selectedItemPosition, strength())
-      value.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + seek.progress + "%"
-      work("Preview") {} }
-    fun refreshSteps() { steps.removeAllViews()
-      for ((i, st) in chain.withIndex()) steps.addView(Button(this).also { b ->
-        b.textSize = 10f
-        b.text = (if (i == editing) "> " else "") + (i + 1) + " " + stepName(st.kind) + " " + (st.target * 100).toInt()
-        b.setOnClickListener {
-          if (editing == i) { editing = -1; del.visibility = android.view.View.GONE; upd() }
-          else { editing = i; val s = chain[i]; syncing[0] = true
-            spin.setSelection(s.kind)
-            seek.progress = (s.target * 100).toInt(); syncing[0] = false
-            draft = null; del.visibility = android.view.View.VISIBLE }
-          refreshSteps(); work("Preview") {} } }) }
-    spin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-      override fun onNothingSelected(p: AdapterView<*>?) {}
-      override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) { upd() } }
-    seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-      override fun onProgressChanged(b: SeekBar, p: Int, u: Boolean) { upd() }
-      override fun onStartTrackingTouch(b: SeekBar) {}
-      override fun onStopTrackingTouch(b: SeekBar) { upd() } })
-    del.setOnClickListener { if (editing in chain.indices) { chain.removeAt(editing); editing = -1; del.visibility = android.view.View.GONE; refreshSteps(); work("Preview") {} } }
-    box.addView(TextView(this).apply { text = "Type" }); box.addView(spin)
-    box.addView(value); box.addView(seek)
-    box.addView(TextView(this).apply { text = "Saved steps (tap to edit)" })
-    box.addView(HorizontalScrollView(this).apply { addView(steps) })
-    box.addView(del)
-    refreshSteps()
-    val dlg = android.app.AlertDialog.Builder(this).setTitle("Stretch").setView(box)
-      .setPositiveButton("Save") { _, _ ->
-        if (editing in chain.indices) editing = -1
-        else chain += Step(spin.selectedItemPosition, strength())
-        draft = null }
-      .setNegativeButton("Close", null).create()
-    dlg.setOnDismissListener { draft = null; editing = -1; work("Preview") {} }
-    dlg.show() }
+  // stretch controls docked at the bottom: the image stays visible while trying
+  private fun openStretch() { editing = -1; draft = null; delButton.visibility = android.view.View.GONE
+    refreshSteps(); stretchPanel.visibility = android.view.View.VISIBLE; updStretch() }
+  private fun closeStretch(save: Boolean) {
+    if (save) { if (editing in chain.indices) editing = -1
+      else chain += Step(spin.selectedItemPosition, sStrength()) }
+    draft = null; editing = -1; stretchPanel.visibility = android.view.View.GONE
+    work("Preview") {} }
+  private fun sStrength() = sSeek.progress.coerceAtLeast(2) / 100f
+  private fun updStretch() { if (syncing) return
+    if (editing in chain.indices) chain[editing] = Step(spin.selectedItemPosition, sStrength())
+    else draft = Step(spin.selectedItemPosition, sStrength())
+    sValue.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + sSeek.progress + "%"
+    work("Preview") {} }
+  private fun refreshSteps() { stepsRow.removeAllViews()
+    for ((i, st) in chain.withIndex()) stepsRow.addView(Button(this).also { b ->
+      b.textSize = 10f
+      b.text = (if (i == editing) "> " else "") + (i + 1) + " " + stepName(st.kind) + " " + (st.target * 100).toInt()
+      b.setOnClickListener {
+        if (editing == i) { editing = -1; delButton.visibility = android.view.View.GONE; updStretch() }
+        else { editing = i; val s = chain[i]; syncing = true
+          spin.setSelection(s.kind); sSeek.progress = (s.target * 100).toInt(); syncing = false
+          draft = null; delButton.visibility = android.view.View.VISIBLE }
+        refreshSteps(); work("Preview") {} } }) }
   private fun say(s: String) = runOnUiThread { status.text = s }
+  private fun fitMatrix() { val b = shown ?: return
+    val s = minOf(view.width.toFloat() / b.width, view.height.toFloat() / b.height).coerceAtLeast(0.01f)
+    zoom.setScale(s, s)
+    zoom.postTranslate((view.width - b.width * s) / 2f, (view.height - b.height * s) / 2f)
+    view.imageMatrix = zoom }
   private fun draw() { val b = shown ?: return
     val c = b.copy(Bitmap.Config.ARGB_8888, true)
     if (protect) { val paint = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 6f; color = Color.YELLOW }
       for (r in areas) Canvas(c).drawRect(r.left * c.width, r.top * c.height, r.right * c.width, r.bottom * c.height, paint) }
-    view.setImageBitmap(c) }
+    view.setImageBitmap(c)
+    if (!fitted && view.width > 0) { fitted = true; fitMatrix() } else view.imageMatrix = zoom }
   private fun pick(code: Int, many: Boolean) = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
     .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many), code)
   private fun create(code: Int, name: String) { if (img != null) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -251,11 +292,11 @@ class MainActivity : Activity() {
     val uris = d.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(d.data)
     if (uris.isEmpty()) return
     when (code) {
-      1 -> work("Open") { img = null; clearHistory(); areas.clear(); starLayer = null; File(cacheDir, "stars.layer").delete(); chain.clear(); editing = -1; draft = null; raw = false; img = open(uris[0]) }
+      1 -> work("Open") { img = null; clearHistory(); areas.clear(); starLayer = null; File(cacheDir, "stars.layer").delete(); chain.clear(); editing = -1; draft = null; raw = false; fitted = false; img = open(uris[0]) }
       2 -> work("Master dark") { val keep = img; img = null; try { dark = master(uris, Norm.NONE, "dark.raw") } finally { img = keep } }
       3 -> work("Master flat") { val keep = img; img = null; try { flat = master(uris, Norm.MULTIPLICATIVE, "flat.raw") } finally { img = keep } }
       4 -> work("Stack") { backup(); starLayer = null; File(cacheDir, "stars.layer").delete()
-        try { img = stack(uris, Norm.ADDITIVE_SCALING); chain.clear(); editing = -1; draft = null; raw = false; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
+        try { img = stack(uris, Norm.ADDITIVE_SCALING); chain.clear(); editing = -1; draft = null; raw = false; fitted = false; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
       5 -> work("Save") { val m = img!!
         contentResolver.openOutputStream(uris[0])!!.use { Fits.write(m, it, chainCurve(m)) } }
       7 -> work("Save") { val m = img!!

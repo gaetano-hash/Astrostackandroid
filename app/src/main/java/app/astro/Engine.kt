@@ -100,6 +100,30 @@ object Ops {
         val u = y * mid / (y * (2 * mid - 1) - mid + 1)
         (lo + (1 - lo) * u.coerceIn(0f, 1f)).coerceIn(0f, 1f) } }
   }
+  // spot fix: the disk around the tapped point is replaced by the local sky sampled
+  // in a ring around it, feathered at the edge and with matching noise
+  fun spot(m: Img, cx: Int, cy: Int, frac: Float): Img {
+    val r = (minOf(m.w, m.h) * frac).toInt().coerceAtLeast(3)
+    val ring = (r * 2.4f).toInt()
+    val bg = FloatArray(m.p.size); val sd = FloatArray(m.p.size)
+    for (c in m.p.indices) {
+      val s = FloatArray(512); var n = 0
+      for (k in 0 until 4096) { val a = 2.0 * PI * k / 4096
+        val x = (cx + ring * cos(a)).toInt(); val y = (cy + ring * sin(a)).toInt()
+        if (x < 0 || y < 0 || x >= m.w || y >= m.h) continue
+        if (n < s.size) s[n++] = m.p[c][y * m.w + x] }
+      require(n >= 8) { "Move the spot inside the image" }
+      bg[c] = median(s.copyOf(n)); sd[c] = sigma(s.copyOf(n), bg[c]) }
+    val feather = r * 0.6f
+    for (y in cy - r - 1 until cy + r + 2) { if (y < 0 || y >= m.h) continue
+      for (x in cx - r - 1 until cx + r + 2) { if (x < 0 || x >= m.w) continue
+        val d = Math.hypot((x - cx).toDouble(), (y - cy).toDouble()).toFloat()
+        if (d > r) continue
+        val w = if (d < r - feather) 1f else ((r - d) / feather).coerceIn(0f, 1f)
+        for (c in m.p.indices) { val i = y * m.w + x
+          val fill = bg[c] + (kotlin.random.Random.nextFloat() * 2f - 1f) * sd[c]
+          m.p[c][i] = m.p[c][i] * (1f - w) + fill * w } } }
+    return m }
   // polynomial sky fit: bright samples are rejected repeatedly, protected areas are never sampled
   fun background(m: Img, degree: Int = 1, skip: (Float, Float) -> Boolean = { _, _ -> false }): Img {
     val b = max(4, min(25, min(m.w, m.h) / 20)); val terms = if (degree == 1) 3 else 6
