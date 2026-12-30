@@ -15,14 +15,14 @@ class MainActivity : Activity() {
   private var dark: Master? = null; private var flat: Master? = null
   private var busy = false; private var full = true; private var note = ""
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
-  private var dn = 1; private var dn2 = 1; private var raw = false; private var selected = -1
-  private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var level: SeekBar; private lateinit var progress: ProgressBar
+  private var dn = 1; private var dn2 = 1; private var raw = false; private var editing = -1; private var draft: Step? = null
+  private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
   private var starLayer: File? = null
   // stretch is a non-destructive chain of steps applied to the linear image at preview and export
   private class Step(val asinh: Boolean, val target: Float, val inverse: Boolean)
   private val chain = ArrayList<Step>()
-  private lateinit var rawButton: Button; private lateinit var chainBar: LinearLayout
+  private lateinit var rawButton: Button
   // history: up to depth saved states on disk, undo and redo
   private class Snap(val w: Int, val h: Int, val c: Int)
   private val undoQ = ArrayDeque<Snap>(); private val redoQ = ArrayDeque<Snap>()
@@ -41,13 +41,6 @@ class MainActivity : Activity() {
         if (e.action == MotionEvent.ACTION_DOWN) { sx = x; sy = y }
         if (e.action == MotionEvent.ACTION_UP) { areas += RectF(minOf(sx, x), minOf(sy, y), maxOf(sx, x), maxOf(sy, y)); draw() }
         true } }
-    level = SeekBar(this).apply { max = 50; this.progress = 25
-      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(b: SeekBar, p: Int, u: Boolean) {}
-        override fun onStartTrackingTouch(b: SeekBar) {}
-        override fun onStopTrackingTouch(b: SeekBar) { if (!busy) {
-          if (selected in chain.indices) { val st = chain[selected]; chain[selected] = Step(st.asinh, target(), st.inverse); refreshChain() }
-          work("Preview") {} } } }) }
     val bar = LinearLayout(this)
     fun button(t: String, f: (Button) -> Unit) = Button(this).also { b -> b.text = t; b.setOnClickListener { if (!busy) f(b) }; bar.addView(b) }
     button("Open") { pick(1, false) }
@@ -68,16 +61,7 @@ class MainActivity : Activity() {
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }
     button("Denoise ${dn}x") { val s = dn; dn = dn % 3 + 1; it.text = "Denoise ${dn}x"; edit("Denoise ${s}x") { Ops.denoise(it, s.toFloat()) } }
     button("Smooth ${dn2}x") { val s = dn2; dn2 = dn2 % 3 + 1; it.text = "Smooth ${dn2}x"; edit("Smooth ${s}x") { Ops.guided(it, s.toFloat()) } }
-    fun addStep(asinh: Boolean, inverse: Boolean) { if (busy) return
-      chain += Step(asinh, target(), inverse); selected = -1
-      refreshChain(); work("Preview") {} }
-    button("MTF +") { addStep(false, false) }
-    button("asinh +") { addStep(true, false) }
-    button("inv MTF +") { addStep(false, true) }
-    button("inv asinh +") { addStep(true, true) }
-    button("Del step") { if (!busy && chain.isNotEmpty()) {
-      chain.removeAt(if (selected in chain.indices) selected else chain.lastIndex); selected = -1
-      refreshChain(); work("Preview") {} } }
+    button("Stretch") { askStretch() }
     rawButton = button(if (raw) "Raw: on" else "Raw: off") { raw = !raw
       it.text = if (raw) "Raw: on" else "Raw: off"; work("Preview") {} }
     undoButton = Button(this).also { b -> b.text = "Undo"; b.setOnClickListener { if (!busy && undoQ.isNotEmpty()) work("Undo") { undoStep() } }; bar.addView(b) }
@@ -86,12 +70,10 @@ class MainActivity : Activity() {
     button("Save TIFF") { create(7, "result.tif") }
     button("Save PNG") { create(6, "result.png") }
     root.addView(status); root.addView(progress, LinearLayout.LayoutParams(-1, -2))
-    root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f)); root.addView(level)
+    root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
     root.addView(HorizontalScrollView(this).apply { addView(bar) })
-    chainBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    root.addView(HorizontalScrollView(this).apply { addView(chainBar) }); setContentView(root)
+    setContentView(root)
   }
-  private fun target() = (level.progress.coerceAtLeast(2)) / 100f
   private fun stretchInfo() = if (chain.isEmpty()) "" else " · stretch " + chain.joinToString(" ") {
     (if (it.inverse) "inv " else "") + (if (it.asinh) "asinh" else "mtf") + " " + (it.target * 100).toInt() }
   // each step moves the background a fraction of what is left towards white (or
@@ -101,7 +83,7 @@ class MainActivity : Activity() {
     val s = maxOf(1, maxOf(m.w, m.h) / 256); val w = m.w / s; val h = m.h / s
     val sample = Img(w, h, Array(m.p.size) { c -> FloatArray(w * h) { i -> m.p[c][(i / w) * s * m.w + (i % w) * s] } })
     val funcs = ArrayList<(Float) -> Float>()
-    for (st in chain.toList()) {
+    for (st in chain.toList() + listOfNotNull(draft)) {
       val l = sample.p.map { median(it) }.average().toFloat()
       val t = if (st.inverse) l * (1f - st.target) else l + st.target * (1f - l)
       if (t <= 0f || t >= 1f) continue
@@ -109,14 +91,56 @@ class MainActivity : Activity() {
       funcs += f
       for (a in sample.p) for (i in a.indices) a[i] = f(a[i]) }
     return { x -> var v = x; for (f in funcs) v = f(v); v } }
-  // one button per stretch step: tap to select it, then the slider edits its strength
-  private fun refreshChain() {
-    chainBar.removeAllViews()
-    for ((i, st) in chain.withIndex()) {
-      val label = (if (i == selected) "> " else "") + (i + 1) + " " +
-        (if (st.inverse) "inv " else "") + (if (st.asinh) "asinh" else "MTF") + " " + (st.target * 100).toInt()
-      chainBar.addView(Button(this).also { b -> b.text = label; b.textSize = 10f
-        b.setOnClickListener { selected = if (selected == i) -1 else i; refreshChain() } }) } }
+  // stretch dialog: choose a type, try it live with the slider, save the step only when happy
+  private fun askStretch() { if (img == null) return
+    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    val types = listOf("MTF", "asinh", "inv MTF", "inv asinh")
+    val spin = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, types).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) } }
+    val seek = SeekBar(this).apply { max = 98; progress = 25 }
+    val value = TextView(this)
+    val steps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    val del = Button(this).apply { text = "Delete step"; visibility = android.view.View.GONE }
+    val syncing = booleanArrayOf(false)
+    fun pair(p: Int) = Pair(p == 1 || p == 3, p >= 2)
+    fun strength() = seek.progress.coerceAtLeast(2) / 100f
+    fun upd() { if (syncing[0]) return
+      val (a, inv) = pair(spin.selectedItemPosition)
+      if (editing in chain.indices) chain[editing] = Step(a, strength(), inv) else draft = Step(a, strength(), inv)
+      value.text = "Strength " + seek.progress + "%"
+      work("Preview") {} }
+    fun refreshSteps() { steps.removeAllViews()
+      for ((i, st) in chain.withIndex()) steps.addView(Button(this).also { b ->
+        b.textSize = 10f
+        b.text = (if (i == editing) "> " else "") + (i + 1) + " " + (if (st.inverse) "inv " else "") + (if (st.asinh) "asinh" else "MTF") + " " + (st.target * 100).toInt()
+        b.setOnClickListener {
+          if (editing == i) { editing = -1; del.visibility = android.view.View.GONE; upd() }
+          else { editing = i; val s = chain[i]; syncing[0] = true
+            spin.setSelection(if (s.inverse) { if (s.asinh) 3 else 2 } else { if (s.asinh) 1 else 0 })
+            seek.progress = (s.target * 100).toInt(); syncing[0] = false
+            draft = null; del.visibility = android.view.View.VISIBLE }
+          refreshSteps(); work("Preview") {} } }) }
+    spin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+      override fun onNothingSelected(p: AdapterView<*>?) {}
+      override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) { upd() } }
+    seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+      override fun onProgressChanged(b: SeekBar, p: Int, u: Boolean) { upd() }
+      override fun onStartTrackingTouch(b: SeekBar) {}
+      override fun onStopTrackingTouch(b: SeekBar) { upd() } })
+    del.setOnClickListener { if (editing in chain.indices) { chain.removeAt(editing); editing = -1; del.visibility = android.view.View.GONE; refreshSteps(); work("Preview") {} } }
+    box.addView(TextView(this).apply { text = "Type" }); box.addView(spin)
+    box.addView(value); box.addView(seek)
+    box.addView(TextView(this).apply { text = "Saved steps (tap to edit)" })
+    box.addView(HorizontalScrollView(this).apply { addView(steps) })
+    box.addView(del)
+    refreshSteps()
+    val dlg = android.app.AlertDialog.Builder(this).setTitle("Stretch").setView(box)
+      .setPositiveButton("Save") { _, _ ->
+        if (editing in chain.indices) editing = -1
+        else { val (a, inv) = pair(spin.selectedItemPosition); chain += Step(a, strength(), inv) }
+        draft = null }
+      .setNegativeButton("Close", null).create()
+    dlg.setOnDismissListener { draft = null; editing = -1; work("Preview") {} }
+    dlg.show() }
   private fun say(s: String) = runOnUiThread { status.text = s }
   private fun draw() { val b = shown ?: return
     val c = b.copy(Bitmap.Config.ARGB_8888, true)
@@ -127,14 +151,14 @@ class MainActivity : Activity() {
     .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many), code)
   private fun create(code: Int, name: String) { if (img != null) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
     .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, name), code) }
-  private fun work(name: String, f: () -> Unit) { if (busy) return; busy = true; note = ""; status.text = "$name…"; val t = target()
+  private fun work(name: String, f: () -> Unit) { if (busy) return; busy = true; note = ""; status.text = "$name…"
     progress.progress = 0; window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     Progress.sink = { v, s -> runOnUiThread { if (busy) { val pc = (v * 100).toInt(); progress.progress = pc; status.text = "$name $pc% · $s"
       getSystemService(android.app.NotificationManager::class.java).notify(1, WorkService.note(this, "$name $pc% · $s", pc)) } } }
     startForegroundService(Intent(this, WorkService::class.java))
-    thread { try { f(); val b = img?.let { bitmap(it, 2048, t) }
+    thread { try { f(); val b = img?.let { bitmap(it, 2048) }
         runOnUiThread { shown = b; if (b == null) view.setImageDrawable(null) else draw(); progress.progress = 100; status.text = "$name done$note" + stretchInfo()
-          refreshChain(); rawButton.text = if (raw) "Raw: on" else "Raw: off"
+          rawButton.text = if (raw) "Raw: on" else "Raw: off"
           undoButton.text = "Undo" + if (undoQ.isEmpty()) "" else " (${undoQ.size})"
           redoButton.text = "Redo" + if (redoQ.isEmpty()) "" else " (${redoQ.size})" } }
       catch (e: Throwable) { say("$name failed: ${e.message}") }
@@ -205,7 +229,7 @@ class MainActivity : Activity() {
   private fun open(u: Uri): Img { val f = File(cacheDir, "open.raw")
     try { val s = Pipeline.develop(load(u), full, f); return Disk.load(f, s.w, s.h, s.c) } finally { f.delete() } }
   // 8-bit picture, written row by row
-  private fun bitmap(m: Img, maxSide: Int, target: Float): Bitmap {
+  private fun bitmap(m: Img, maxSide: Int): Bitmap {
     val curve = chainCurve(m)
     val s = maxOf(1, (maxOf(m.w, m.h) + maxSide - 1) / maxSide); val w = m.w / s; val h = m.h / s
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); val row = IntArray(w)
@@ -225,17 +249,17 @@ class MainActivity : Activity() {
     val uris = d.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(d.data)
     if (uris.isEmpty()) return
     when (code) {
-      1 -> work("Open") { img = null; clearHistory(); areas.clear(); starLayer = null; File(cacheDir, "stars.layer").delete(); chain.clear(); selected = -1; raw = false; img = open(uris[0]) }
+      1 -> work("Open") { img = null; clearHistory(); areas.clear(); starLayer = null; File(cacheDir, "stars.layer").delete(); chain.clear(); editing = -1; draft = null; raw = false; img = open(uris[0]) }
       2 -> work("Master dark") { val keep = img; img = null; try { dark = master(uris, Norm.NONE, "dark.raw") } finally { img = keep } }
       3 -> work("Master flat") { val keep = img; img = null; try { flat = master(uris, Norm.MULTIPLICATIVE, "flat.raw") } finally { img = keep } }
       4 -> work("Stack") { backup(); starLayer = null; File(cacheDir, "stars.layer").delete()
-        try { img = stack(uris, Norm.ADDITIVE_SCALING); chain.clear(); selected = -1; raw = false; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
+        try { img = stack(uris, Norm.ADDITIVE_SCALING); chain.clear(); editing = -1; draft = null; raw = false; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
       5 -> work("Save") { val m = img!!
         contentResolver.openOutputStream(uris[0])!!.use { Fits.write(m, it, chainCurve(m)) } }
       7 -> work("Save") { val m = img!!
         contentResolver.openOutputStream(uris[0])!!.use { Tiff.write(m, it, chainCurve(m)) } }
-      6 -> { val t = target(); work("Save") { val m = img!!
-        contentResolver.openOutputStream(uris[0])!!.use { bitmap(m, 100000, t).compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+      6 -> work("Save") { val m = img!!
+        contentResolver.openOutputStream(uris[0])!!.use { bitmap(m, 100000).compress(Bitmap.CompressFormat.PNG, 100, it) } }
     }
   }
 }
