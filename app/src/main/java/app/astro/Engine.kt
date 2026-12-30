@@ -435,18 +435,23 @@ object Register {
     return if (best.size >= need) fit(best) else null
   }
   // bilinear resample; each thread gets a contiguous block of pixels so reads
-  // and writes stream through cache instead of striding across all cores
+  // and writes stream through cache, and the affine transform advances by fixed
+  // steps per pixel and per row instead of being recomputed for every pixel
   fun warp(m: Img, t: Xf): Img {
     val w = m.w; val h = m.h
     val total = w * h; val chunks = maxOf(1, Runtime.getRuntime().availableProcessors() * 4); val step = (total + chunks - 1) / chunks
     for (c in m.p.indices) { val a = m.p[c]; val out = FloatArray(a.size)
       parallel(chunks) { ch -> val lo = ch * step; val hi = minOf(total, lo + step)
-        for (i in lo until hi) {
-          val x = (i % w).toDouble(); val y = (i / w).toDouble(); val u = t.x(x, y); val v = t.y(x, y)
+        var i = lo; var y = lo / w; var x = lo - y * w
+        var u = t.x(x.toDouble(), y.toDouble()); var v = t.y(x.toDouble(), y.toDouble())
+        while (i < hi) {
           val x0 = floor(u).toInt(); val y0 = floor(v).toInt()
           out[i] = if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) Float.NaN else {
             val fx = (u - x0).toFloat(); val fy = (v - y0).toFloat(); val j = y0 * w + x0
-            (a[j] * (1 - fx) + a[j + 1] * fx) * (1 - fy) + (a[j + w] * (1 - fx) + a[j + w + 1] * fx) * fy } } }
+            (a[j] * (1 - fx) + a[j + 1] * fx) * (1 - fy) + (a[j + w] * (1 - fx) + a[j + w + 1] * fx) * fy }
+          i++
+          if (x == w - 1) { x = 0; y++; u = t.x(0.0, y.toDouble()); v = t.y(0.0, y.toDouble()) }
+          else { x++; u += t.a; v += t.b } } }
       m.p[c] = out }
     return m }
 }

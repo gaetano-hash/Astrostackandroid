@@ -88,24 +88,35 @@ object Pipeline {
       require(s.w == first.w && s.h == first.h && s.c == first.c) { "Frame sizes differ" }
       if (i == 0) require(dir.usableSpace > f.length() * count) { "Not enough free storage (${f.length() * count shr 20} MB needed)" }
       val n = s.w * s.h
-      var green: FloatArray? = null; val gi = if (s.c > 1) 1 else 0
-      val level = (0 until s.c).map { c -> val a = Disk.plane(f, c, n)
-        if (light && c == gi) green = a
-        val med = median(a); med to sigma(a, med) }
+      val gi = if (s.c > 1) 1 else 0
+      val level = Array(s.c) { 0f to 0f }
       if (light) {
-        val sT = System.currentTimeMillis()
-        val st = Register.stars(Img(s.w, s.h, arrayOf(green ?: Disk.plane(f, gi, n))))
-        green = null   // release it before the warp, which holds two planes at once
-        tStars += System.currentTimeMillis() - sT
-        if (i == 0) { require(st.size >= 6) { "Too few stars in first frame" }; ref = st }
+        // the green plane is read once, for its stats and star detection; the
+        // scope of detect() releases it before the warp, which holds two planes
+        fun detect(): List<Star> { val g = Disk.plane(f, gi, n)
+          val gmed = median(g); level[gi] = gmed to sigma(g, gmed)
+          val sT = System.currentTimeMillis()
+          val st = Register.stars(Img(s.w, s.h, arrayOf(g)))
+          tStars += System.currentTimeMillis() - sT
+          return st }
+        val st = detect()
+        if (i == 0) { require(st.size >= 6) { "Too few stars in first frame" }; ref = st
+          for (c in 0 until s.c) if (c != gi) { val a = Disk.plane(f, c, n)
+            val med = median(a); level[c] = med to sigma(a, med) } }
         else { val mT = System.currentTimeMillis(); val t = Register.match(ref, st); tMatch += System.currentTimeMillis() - mT
           if (t == null) { files.remove(f); f.delete(); return }
           val wT = System.currentTimeMillis()
+          // the other planes are measured on the same read that feeds the warp,
+          // so no plane is read from disk twice just to measure it
           RandomAccessFile(f, "rw").use { r -> for (c in 0 until s.c) {
-            val a = Register.warp(Img(s.w, s.h, arrayOf(Disk.plane(f, c, n))), t).p[0]; Disk.write(r, c.toLong() * n, a, 0, n) } }
+            val a = Disk.plane(f, c, n)
+            if (c != gi) { val med = median(a); level[c] = med to sigma(a, med) }
+            val wp = Register.warp(Img(s.w, s.h, arrayOf(a)), t).p[0]; Disk.write(r, c.toLong() * n, wp, 0, n) } }
           tWarp += System.currentTimeMillis() - wT } }
+      else for (c in 0 until s.c) { val a = Disk.plane(f, c, n)
+        val med = median(a); level[c] = med to sigma(a, med) }
       lastMs = System.currentTimeMillis() - pT
-      stats += level
+      stats += level.toList()
     }
     try {
       if (count == 0) error("No frames")
