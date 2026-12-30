@@ -191,10 +191,11 @@ class MainActivity : Activity() {
   private fun load(u: Uri): Img {
     val head = ByteArray(6); contentResolver.openInputStream(u)!!.use { it.read(head) }
     val magic = String(head, Charsets.ISO_8859_1)
-    val m = if (magic.startsWith("II*\u0000") || magic.startsWith("MM\u0000*"))
-      Raw(contentResolver.openInputStream(u)!!.use { it.readBytes() }).image()
+    val m = if (magic.startsWith("II*\u0000") || magic.startsWith("MM\u0000*")) {
+      val bytes = contentResolver.openInputStream(u)!!.use { it.readBytes() }
+      if (Tiff.isPlain(bytes)) Tiff.read(bytes) else Raw(bytes).image() }
     else if (magic == "SIMPLE") contentResolver.openInputStream(u)!!.use { Fits.read(it) }
-    else { val b = contentResolver.openInputStream(u)!!.use { BitmapFactory.decodeStream(it) } ?: error("Use FITS, DNG, PEF, PNG or JPEG")
+    else { val b = contentResolver.openInputStream(u)!!.use { BitmapFactory.decodeStream(it) } ?: error("Use FITS, TIFF, DNG, PEF, PNG or JPEG")
       val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
       Img(b.width, b.height, Array(3) { c -> FloatArray(px.size) { (px[it] shr (16 - 8 * c) and 255) / 255f } }) }
     if (full && m.cfa != null && !Pipeline.fits(m.w, m.h)) note = " (memory limit too low for full resolution, used half)"
