@@ -17,7 +17,9 @@ class MainActivity : Activity() {
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
   private var dn = 1; private var dn2 = 1; private var raw = false; private var editing = -1; private var draft: Step? = null
   private var spotIdx = -1; private var sharpIdx = -1; private var syncing = false; private var fitted = false; private var bin2 = false
+  private var cropMode = false; private var cropRect: IntArray? = null
   private val zoom = Matrix(); private val spotFracs = floatArrayOf(0.015f, 0.03f, 0.06f)
+  private val sharpFracs = floatArrayOf(0.2f, 0.4f, 0.7f)
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
   private var starLayer: File? = null
@@ -59,7 +61,7 @@ class MainActivity : Activity() {
               dist = d; mx = nx; my = ny; view.imageMatrix = zoom }
             else if (mode == 1) {
               moved = maxOf(moved, Math.hypot((e.x - sx).toDouble(), (e.y - sy).toDouble()).toFloat())
-              if (!protect) { zoom.postTranslate(e.x - ox, e.y - oy); view.imageMatrix = zoom }
+              if (!protect && !cropMode) { zoom.postTranslate(e.x - ox, e.y - oy); view.imageMatrix = zoom }
               ox = e.x; oy = e.y }
             true }
           MotionEvent.ACTION_POINTER_UP -> { mode = 1; ox = e.x; oy = e.y; true }
@@ -71,10 +73,17 @@ class MainActivity : Activity() {
                   val fx = (p[0] / b.width * m.w).toInt().coerceIn(0, m.w - 1)
                   val fy = (p[1] / b.height * m.h).toInt().coerceIn(0, m.h - 1)
                   if (spotIdx >= 0) edit("Spot fix") { mm -> Ops.spot(mm, fx, fy, spotFracs[spotIdx]) }
-                  else edit("Sharpen") { mm -> Ops.sharpen(mm, fx, fy, spotFracs[sharpIdx]) } } } }
+                  else edit("Sharpen") { mm -> Ops.sharpen(mm, fx, fy, sharpFracs[sharpIdx]) } } } }
             else if (protect) { val p0 = bmp(sx, sy); val p1 = bmp(e.x, e.y)
               areas += RectF(minOf(p0[0], p1[0]) / b.width, minOf(p0[1], p1[1]) / b.height,
                 maxOf(p0[0], p1[0]) / b.width, maxOf(p0[1], p1[1]) / b.height)
+              draw() }
+            else if (cropMode && img != null) { val m = img!!; val p0 = bmp(sx, sy); val p1 = bmp(e.x, e.y)
+              cropRect = intArrayOf(
+                (minOf(p0[0], p1[0]) / b.width * m.w).toInt().coerceIn(0, m.w - 1),
+                (minOf(p0[1], p1[1]) / b.height * m.h).toInt().coerceIn(0, m.h - 1),
+                (maxOf(p0[0], p1[0]) / b.width * m.w).toInt().coerceIn(1, m.w),
+                (maxOf(p0[1], p1[1]) / b.height * m.h).toInt().coerceIn(1, m.h))
               draw() }
             mode = 0; true }
           else -> true } } }
@@ -104,6 +113,12 @@ class MainActivity : Activity() {
       if (spotIdx >= 0) sharpIdx = -1; syncTools() }
     sharpButton = button("Sharp: off") { sharpIdx = if (sharpIdx >= 2) -1 else sharpIdx + 1
       if (sharpIdx >= 0) spotIdx = -1; syncTools() }
+    button("Crop: off") {
+      if (!cropMode) { cropMode = true; cropRect = null; it.text = "Crop: set" }
+      else { val r = cropRect
+        if (r == null) { cropMode = false; it.text = "Crop: off" }
+        else { cropMode = false; cropRect = null; it.text = "Crop: off"
+          edit("Crop") { m -> val c = Ops.crop(m, r[0], r[1], r[2], r[3]); fitted = false; c } } } }
     button("Stretch") { if (stretchPanel.visibility == android.view.View.VISIBLE) closeStretch(false) else openStretch() }
     // bakes the stretch into the pixels, so denoise can run on the stretched image
     // where the grain is actually visible, then more stretch can be added
@@ -206,6 +221,10 @@ class MainActivity : Activity() {
     val c = b.copy(Bitmap.Config.ARGB_8888, true)
     if (protect) { val paint = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 6f; color = Color.YELLOW }
       for (r in areas) Canvas(c).drawRect(r.left * c.width, r.top * c.height, r.right * c.width, r.bottom * c.height, paint) }
+    if (cropMode && cropRect != null && img != null) { val m = img!!; val r = cropRect!!
+      val paint = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 6f; color = Color.RED }
+      Canvas(c).drawRect(r[0] * c.width.toFloat() / m.w, r[1] * c.height.toFloat() / m.h,
+        r[2] * c.width.toFloat() / m.w, r[3] * c.height.toFloat() / m.h, paint) }
     view.setImageBitmap(c)
     if (!fitted && view.width > 0) { fitted = true; fitMatrix() } else view.imageMatrix = zoom }
   private fun pick(code: Int, many: Boolean) = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)

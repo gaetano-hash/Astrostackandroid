@@ -124,41 +124,60 @@ object Ops {
           val fill = bg[c] + (kotlin.random.Random.nextFloat() * 2f - 1f) * sd[c]
           m.p[c][i] = m.p[c][i] * (1f - w) + fill * w } } }
     return m }
-  // local sharpen: unsharp mask inside a feathered disk around the tapped point;
-  // the blur radius scales with the disk size, so it brings out the structure of
-  // the nebulosity rather than just pixel-level noise
+  // local sharpen (clarity): unsharp mask inside a big disk that fades radially,
+  // so one or two taps cover a whole nebula; the blur is computed at low
+  // resolution to stay fast, the amount is gentle and dark pixels are protected
   fun sharpen(m: Img, cx: Int, cy: Int, frac: Float): Img {
-    val r = (minOf(m.w, m.h) * frac).toInt().coerceAtLeast(8)
-    val rad = (r / 6f).toInt().coerceAtLeast(2)
-    val x0 = (cx - r - rad - 1).coerceAtLeast(0); val x1 = (cx + r + rad + 1).coerceAtMost(m.w - 1)
-    val y0 = (cy - r - rad - 1).coerceAtLeast(0); val y1 = (cy + r + rad + 1).coerceAtMost(m.h - 1)
-    val tw = x1 - x0 + 1; val th = y1 - y0 + 1
-    if (tw <= 0 || th <= 0) return m
-    fun box(a: FloatArray): FloatArray {
-      val t = FloatArray(tw * th); val n = 2 * rad + 1
-      for (y in 0 until th) { var s = 0f
-        for (k in -rad..rad) s += a[y * tw + k.coerceIn(0, tw - 1)]
-        for (x in 0 until tw) { t[y * tw + x] = s / n
-          s += a[y * tw + (x + rad + 1).coerceIn(0, tw - 1)] - a[y * tw + (x - rad).coerceIn(0, tw - 1)] } }
-      val o = FloatArray(tw * th)
-      for (x in 0 until tw) { var s = 0f
-        for (k in -rad..rad) s += t[k.coerceIn(0, th - 1) * tw + x]
-        for (y in 0 until th) { o[y * tw + x] = s / n
-          s += t[(y + rad + 1).coerceIn(0, th - 1) * tw + x] - t[(y - rad).coerceIn(0, th - 1) * tw + x] } }
+    val r = (minOf(m.w, m.h) * frac).toInt().coerceAtLeast(16)
+    val ds = maxOf(1, r / 48)
+    val x0 = (cx - r).coerceAtLeast(0); val x1 = (cx + r).coerceAtMost(m.w)
+    val y0 = (cy - r).coerceAtLeast(0); val y1 = (cy + r).coerceAtMost(m.h)
+    if (x1 - x0 < 2 || y1 - y0 < 2) return m
+    val lw = (x1 - x0 + ds - 1) / ds; val lh = (y1 - y0 + ds - 1) / ds
+    if (lw < 2 || lh < 2) return m
+    fun box(a: FloatArray, w: Int, h: Int, rad: Int): FloatArray {
+      val n = 2 * rad + 1
+      val t = FloatArray(w * h)
+      for (y in 0 until h) { var s = 0f
+        for (k in -rad..rad) s += a[y * w + k.coerceIn(0, w - 1)]
+        for (x in 0 until w) { t[y * w + x] = s / n
+          s += a[y * w + (x + rad + 1).coerceIn(0, w - 1)] - a[y * w + (x - rad).coerceIn(0, w - 1)] } }
+      val o = FloatArray(w * h)
+      for (x in 0 until w) { var s = 0f
+        for (k in -rad..rad) s += t[k.coerceIn(0, h - 1) * w + x]
+        for (y in 0 until h) { o[y * w + x] = s / n
+          s += t[(y + rad + 1).coerceIn(0, h - 1) * w + x] - t[(y - rad).coerceIn(0, h - 1) * w + x] } }
       return o }
-    val feather = r * 0.6f
+    val br = maxOf(1, minOf(lw, lh) / 24)
     for (c in m.p.indices) {
-      val tile = FloatArray(tw * th)
-      for (y in 0 until th) for (x in 0 until tw) tile[y * tw + x] = m.p[c][(y0 + y) * m.w + x0 + x]
-      val blur = box(box(tile))
-      for (y in 0 until th) { val gy = y0 + y - cy
-        for (x in 0 until tw) { val gx = x0 + x - cx
-          val d = Math.hypot(gx.toDouble(), gy.toDouble()).toFloat()
-          if (d > r) continue
-          val w = if (d < r - feather) 1f else ((r - d) / feather).coerceIn(0f, 1f)
-          val i = (y0 + y) * m.w + x0 + x; val j = y * tw + x
-          m.p[c][i] = m.p[c][i] + 0.8f * w * (m.p[c][i] - blur[j]) } } }
+      val lo = FloatArray(lw * lh)
+      for (y in 0 until lh) for (x in 0 until lw) {
+        var s = 0f; var n = 0
+        for (j in 0 until ds) for (i in 0 until ds) { val gx = x0 + x * ds + i; val gy = y0 + y * ds + j
+          if (gx < m.w && gy < m.h) { s += m.p[c][gy * m.w + gx]; n++ } }
+        lo[y * lw + x] = s / maxOf(n, 1) }
+      val blur = box(box(lo, lw, lh, br), lw, lh, br)
+      for (y in y0 until y1) for (x in x0 until x1) {
+        val d = Math.hypot((x - cx).toDouble(), (y - cy).toDouble()).toFloat()
+        if (d >= r) continue
+        val w = (0.5 * (1.0 + cos(PI * d / r))).toFloat()
+        val fx = (x - x0).toFloat() / ds; val fy = (y - y0).toFloat() / ds
+        val lx = fx.toInt().coerceIn(0, lw - 2); val ly = fy.toInt().coerceIn(0, lh - 2)
+        val tx = (fx - lx).coerceIn(0f, 1f); val ty = (fy - ly).coerceIn(0f, 1f)
+        val b00 = blur[ly * lw + lx]; val b10 = blur[ly * lw + lx + 1]
+        val b01 = blur[(ly + 1) * lw + lx]; val b11 = blur[(ly + 1) * lw + lx + 1]
+        val b = (b00 * (1 - tx) + b10 * tx) * (1 - ty) + (b01 * (1 - tx) + b11 * tx) * ty
+        val v = m.p[c][y * m.w + x]
+        val det = v - b
+        m.p[c][y * m.w + x] = v + 0.4f * w * (if (det > 0f) det else maxOf(det, -0.5f * v)) } }
     return m }
+  // crop to a rectangle
+  fun crop(m: Img, x0: Int, y0: Int, x1: Int, y1: Int): Img {
+    val w = x1 - x0; val h = y1 - y0
+    require(w >= 8 && h >= 8) { "Crop area too small" }
+    val out = Array(m.p.size) { c -> FloatArray(w * h) }
+    for (c in m.p.indices) for (y in 0 until h) for (x in 0 until w) out[c][y * w + x] = m.p[c][(y0 + y) * m.w + x0 + x]
+    return Img(w, h, out) }
   // 2x2 binning: average of each block, quarter size, about double SNR per pixel
   fun bin(m: Img, k: Int = 2): Img {
     val w = m.w / k; val h = m.h / k
