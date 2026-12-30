@@ -13,15 +13,17 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
   private var img: Img? = null
   private var dark: Master? = null; private var flat: Master? = null
-  private var auto = true; private var busy = false; private var full = true; private var note = ""
+  private var busy = false; private var full = true; private var note = ""
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
   private var asinh = false; private var dn = 1
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var level: SeekBar; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
-  private lateinit var stretchButton: Button
   private var starLayer: File? = null
+  // stretch is a non-destructive chain of steps applied to the linear image at preview and export
+  private class Step(val asinh: Boolean, val target: Float, val inverse: Boolean)
+  private val chain = ArrayList<Step>()
   // history: up to depth saved states on disk, undo and redo
-  private class Snap(val w: Int, val h: Int, val c: Int, val auto: Boolean)
+  private class Snap(val w: Int, val h: Int, val c: Int)
   private val undoQ = ArrayDeque<Snap>(); private val redoQ = ArrayDeque<Snap>()
   private val depth = 3
 
@@ -42,7 +44,9 @@ class MainActivity : Activity() {
       setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
         override fun onProgressChanged(b: SeekBar, p: Int, u: Boolean) {}
         override fun onStartTrackingTouch(b: SeekBar) {}
-        override fun onStopTrackingTouch(b: SeekBar) = work("Preview") {} }) }
+        override fun onStopTrackingTouch(b: SeekBar) { if (!busy) {
+          if (chain.isNotEmpty()) chain[chain.lastIndex] = Step(chain.last().asinh, target(), chain.last().inverse)
+          work("Preview") {} } } }) }
     val bar = LinearLayout(this)
     fun button(t: String, f: (Button) -> Unit) = Button(this).also { b -> b.text = t; b.setOnClickListener { if (!busy) f(b) }; bar.addView(b) }
     button("Open") { pick(1, false) }
@@ -62,9 +66,10 @@ class MainActivity : Activity() {
       if (f == null || !f.exists()) say("Remove stars first") else edit("Restore stars") { m -> Stars.restore(m, f) } }
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }
     button("Denoise ${dn}x") { val s = dn; dn = dn % 3 + 1; it.text = "Denoise ${dn}x"; edit("Denoise ${s}x") { Ops.denoise(it, s.toFloat()) } }
-    button(if (asinh) "Stretch: asinh" else "Stretch: MTF") { asinh = !asinh; it.text = if (asinh) "Stretch: asinh" else "Stretch: MTF" }
-    stretchButton = button(if (auto) "Stretch: on" else "Stretch: off") { auto = !auto
-      it.text = if (auto) "Stretch: on" else "Stretch: off"; work("Preview") {} }
+    button(if (asinh) "Mode: asinh" else "Mode: MTF") { asinh = !asinh; it.text = if (asinh) "Mode: asinh" else "Mode: MTF" }
+    button("Stretch +") { chain += Step(asinh, target(), false); work("Preview") {} }
+      .setOnLongClickListener { if (!busy) { chain += Step(asinh, target(), true); work("Preview") {} }; true }
+    button("Stretch -") { if (chain.isNotEmpty()) { chain.removeAt(chain.lastIndex); work("Preview") {} } }
     undoButton = Button(this).also { b -> b.text = "Undo"; b.setOnClickListener { if (!busy && undoQ.isNotEmpty()) work("Undo") { undoStep() } }; bar.addView(b) }
     redoButton = Button(this).also { b -> b.text = "Redo"; b.setOnClickListener { if (!busy && redoQ.isNotEmpty()) work("Redo") { redoStep() } }; bar.addView(b) }
     button("Save FITS") { create(5, "result.fit") }
@@ -75,6 +80,19 @@ class MainActivity : Activity() {
     root.addView(HorizontalScrollView(this).apply { addView(bar) }); setContentView(root)
   }
   private fun target() = (level.progress.coerceAtLeast(2)) / 100f
+  private fun stretchInfo() = if (chain.isEmpty()) "" else " · stretch " + chain.joinToString(" ") {
+    (if (it.inverse) "inv " else "") + (if (it.asinh) "asinh" else "mtf") + " " + (it.target * 100).toInt() }
+  // compose the chain on a small copy of the image, so each step sees the previous ones
+  private fun chainCurve(m: Img): ((Float) -> Float)? {
+    if (chain.isEmpty()) return null
+    val s = maxOf(1, maxOf(m.w, m.h) / 256); val w = m.w / s; val h = m.h / s
+    var sample = Img(w, h, Array(m.p.size) { c -> FloatArray(w * h) { i -> m.p[c][(i / w) * s * m.w + (i % w) * s] } })
+    val funcs = ArrayList<(Float) -> Float>()
+    for (st in chain.toList()) {
+      val f = if (st.inverse) (if (st.asinh) Ops.asinhInverse(sample, st.target) else Ops.mtfInverse(sample, st.target))
+        else (if (st.asinh) Ops.asinhCurve(sample, st.target) else Ops.curve(sample, st.target))
+      funcs += f; sample.map(f) }
+    return { x -> var v = x; for (f in funcs) v = f(v); v } }
   private fun say(s: String) = runOnUiThread { status.text = s }
   private fun draw() { val b = shown ?: return
     val c = b.copy(Bitmap.Config.ARGB_8888, true)
@@ -91,8 +109,7 @@ class MainActivity : Activity() {
       getSystemService(android.app.NotificationManager::class.java).notify(1, WorkService.note(this, "$name $pc% · $s", pc)) } } }
     startForegroundService(Intent(this, WorkService::class.java))
     thread { try { f(); val b = img?.let { bitmap(it, 2048, t) }
-        runOnUiThread { shown = b; if (b == null) view.setImageDrawable(null) else draw(); progress.progress = 100; status.text = "$name done$note"
-          stretchButton.text = if (auto) "Stretch: on" else "Stretch: off"
+        runOnUiThread { shown = b; if (b == null) view.setImageDrawable(null) else draw(); progress.progress = 100; status.text = "$name done$note" + stretchInfo()
           undoButton.text = "Undo" + if (undoQ.isEmpty()) "" else " (${undoQ.size})"
           redoButton.text = "Redo" + if (redoQ.isEmpty()) "" else " (${redoQ.size})" } }
       catch (e: Throwable) { say("$name failed: ${e.message}") }
@@ -104,7 +121,7 @@ class MainActivity : Activity() {
       histFile(name, depth - 1).delete()
       for (i in depth - 1 downTo 1) { histFile(name, i).delete(); histFile(name, i - 1).renameTo(histFile(name, i)) }
       Disk.save(m, histFile(name, 0))
-      q.addFirst(Snap(m.w, m.h, m.p.size, auto))
+      q.addFirst(Snap(m.w, m.h, m.p.size))
       if (q.size > depth) q.removeLast()
     } catch (e: Throwable) { q.clear(); for (i in 0 until depth) histFile(name, i).delete() } }
   private fun pop(name: String, q: ArrayDeque<Snap>): Snap? {
@@ -114,7 +131,7 @@ class MainActivity : Activity() {
     java.io.RandomAccessFile(histFile(name, 0), "r").use { r -> for (c in 0 until s.c) Disk.read(r, c.toLong() * s.w * s.h, t.p[c]) }
     histFile(name, 0).delete()
     for (i in 1 until depth) histFile(name, i).renameTo(histFile(name, i - 1))
-    img = t; auto = s.auto; return s
+    img = t; return s
   }
   private fun backup() { push("undo", undoQ); redoQ.clear(); for (i in 0 until depth) histFile("redo", i).delete() }
   private fun undoStep() { if (undoQ.isEmpty()) return; push("redo", redoQ); pop("undo", undoQ) }
@@ -163,7 +180,7 @@ class MainActivity : Activity() {
     try { val s = Pipeline.develop(load(u), full, f); return Disk.load(f, s.w, s.h, s.c) } finally { f.delete() } }
   // 8-bit picture, written row by row
   private fun bitmap(m: Img, maxSide: Int, target: Float): Bitmap {
-    val curve = if (auto) (if (asinh) Ops.asinhCurve(m, target) else Ops.curve(m, target)) else null
+    val curve = chainCurve(m)
     val s = maxOf(1, (maxOf(m.w, m.h) + maxSide - 1) / maxSide); val w = m.w / s; val h = m.h / s
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); val row = IntArray(w)
     for (y in 0 until h) { for (x in 0 until w) { val j = y * s * m.w + x * s
@@ -182,17 +199,15 @@ class MainActivity : Activity() {
     val uris = d.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(d.data)
     if (uris.isEmpty()) return
     when (code) {
-      1 -> work("Open") { img = null; clearHistory(); areas.clear(); starLayer = null; File(cacheDir, "stars.layer").delete(); img = open(uris[0]); auto = true }
+      1 -> work("Open") { img = null; clearHistory(); areas.clear(); starLayer = null; File(cacheDir, "stars.layer").delete(); chain.clear(); img = open(uris[0]) }
       2 -> work("Master dark") { val keep = img; img = null; try { dark = master(uris, Norm.NONE, "dark.raw") } finally { img = keep } }
       3 -> work("Master flat") { val keep = img; img = null; try { flat = master(uris, Norm.MULTIPLICATIVE, "flat.raw") } finally { img = keep } }
       4 -> work("Stack") { backup(); starLayer = null; File(cacheDir, "stars.layer").delete()
-        try { img = stack(uris, Norm.ADDITIVE_SCALING); auto = true; areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
-      5 -> { val t = target(); work("Save") { val m = img!!
-        val cv = if (auto) (if (asinh) Ops.asinhCurve(m, t) else Ops.curve(m, t)) else null
-        contentResolver.openOutputStream(uris[0])!!.use { Fits.write(m, it, cv) } } }
-      7 -> { val t = target(); work("Save") { val m = img!!
-        val cv = if (auto) (if (asinh) Ops.asinhCurve(m, t) else Ops.curve(m, t)) else null
-        contentResolver.openOutputStream(uris[0])!!.use { Tiff.write(m, it, cv) } } }
+        try { img = stack(uris, Norm.ADDITIVE_SCALING); chain.clear(); areas.clear() } catch (e: Throwable) { pop("undo", undoQ); throw e } }
+      5 -> work("Save") { val m = img!!
+        contentResolver.openOutputStream(uris[0])!!.use { Fits.write(m, it, chainCurve(m)) } }
+      7 -> work("Save") { val m = img!!
+        contentResolver.openOutputStream(uris[0])!!.use { Tiff.write(m, it, chainCurve(m)) } }
       6 -> { val t = target(); work("Save") { val m = img!!
         contentResolver.openOutputStream(uris[0])!!.use { bitmap(m, 100000, t).compress(Bitmap.CompressFormat.PNG, 100, it) } } }
     }

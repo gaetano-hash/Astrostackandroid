@@ -58,24 +58,47 @@ object Ops {
   // arcsinh stretch: like MTF it places the sky background at the slider target,
   // but its curve lifts faint nebulosity far more without crushing the shadows
   fun stretchAsinh(m: Img, target: Float): Img { val f = asinhCurve(m, target); for (a in m.p) for (i in a.indices) a[i] = f(a[i]); return m }
-  fun asinhCurve(m: Img, target: Float): (Float) -> Float {
-    val med = m.p.map { median(it) }.average().toFloat()
-    val sd = m.p.map { sigma(it, median(it)) }.average().toFloat().let { if (it == 0f) .001f else it }
-    val lo = (med - 2.8f * sd).coerceIn(0f, 1f)
-    val mid = ((med - lo) / (1 - lo)).coerceIn(1e-4f, 1f)
+  // curve parameters are computed once, so an inverse step uses exactly the same curve
+  private fun asinhParams(m: Img, target: Float): DoubleArray {
+    val med = m.p.map { median(it) }.average()
+    val sd = m.p.map { sigma(it, median(it)) }.average().let { if (it == 0.0) .001 else it }
+    val lo = (med - 2.8 * sd).coerceIn(0.0, 1.0)
+    val mid = ((med - lo) / (1 - lo)).coerceIn(1e-4, 1.0)
     var a = -7.0; var b = 14.0                       // ln k: the search for the curve slope
     repeat(60) { val k = exp((a + b) / 2)
-      if (asinh(k * mid) / asinh(k) > target) b = (a + b) / 2 else a = (a + b) / 2 }
-    val k = exp(((a + b) / 2).toFloat()); val norm = asinh(k)
+      if (asinh(k * mid) / asinh(k) > target.toDouble()) b = (a + b) / 2 else a = (a + b) / 2 }
+    val k = exp((a + b) / 2)
+    return doubleArrayOf(lo, k, asinh(k))
+  }
+  fun asinhCurve(m: Img, target: Float): (Float) -> Float {
+    val p = asinhParams(m, target); val lo = p[0].toFloat(); val k = p[1].toFloat(); val norm = p[2].toFloat()
     return { x -> if (x <= lo) 0f else (asinh(k * (x - lo) / (1 - lo)) / norm).coerceIn(0f, 1f) }
   }
-  fun curve(m: Img, target: Float): (Float) -> Float {
+  // inverse arcsinh: brings the background back down after a forward stretch
+  fun asinhInverse(m: Img, target: Float): (Float) -> Float {
+    val p = asinhParams(m, target); val lo = p[0].toFloat(); val k = p[1].toFloat(); val norm = p[2].toFloat()
+    return { y -> if (y <= 0f) 0f else (lo + (1 - lo) * sinh(y * norm) / k).coerceIn(0f, 1f) }
+  }
+  private fun mtfParams(m: Img, target: Float): FloatArray {
     val med = m.p.map { median(it) }.average().toFloat()
     val sd = m.p.map { sigma(it, median(it)) }.average().toFloat().let { if (it == 0f) .001f else it }
     val lo = (med - 2.8f * sd).coerceIn(0f, 1f)
     fun mtf(x: Float, b: Float) = if (x <= 0f) 0f else if (x >= 1f) 1f else (b - 1) * x / ((2 * b - 1) * x - b)
     val mid = mtf(((med - lo) / (1 - lo)).coerceIn(1e-6f, 1f), target)
+    return floatArrayOf(lo, mid)
+  }
+  fun curve(m: Img, target: Float): (Float) -> Float {
+    val p = mtfParams(m, target); val lo = p[0]; val mid = p[1]
+    fun mtf(x: Float, b: Float) = if (x <= 0f) 0f else if (x >= 1f) 1f else (b - 1) * x / ((2 * b - 1) * x - b)
     return { x -> mtf((x - lo) / (1 - lo), mid) }
+  }
+  // inverse MTF, the exact backwards curve for the same parameters
+  fun mtfInverse(m: Img, target: Float): (Float) -> Float {
+    val p = mtfParams(m, target); val lo = p[0]; val mid = p[1]
+    return { y ->
+      if (y <= 0f) 0f else if (y >= 1f) 1f else {
+        val u = y * mid / (y * (2 * mid - 1) - mid + 1)
+        (lo + (1 - lo) * u.coerceIn(0f, 1f)).coerceIn(0f, 1f) } }
   }
   // polynomial sky fit: bright samples are rejected repeatedly, protected areas are never sampled
   fun background(m: Img, degree: Int = 1, skip: (Float, Float) -> Boolean = { _, _ -> false }): Img {
