@@ -7,12 +7,12 @@ android {
   // all CI builds sign with the same committed debug key, so updates install
   // over each other instead of failing with a package conflict
   signingConfigs {
-    create("debug") {
+    create("astro") {
       storeFile = rootProject.file("debug.keystore")
       storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android"
     }
   }
   buildTypes {
-    getByName("debug") { signingConfig = signingConfigs.getByName("debug") }
+    getByName("debug") { signingConfig = signingConfigs.getByName("astro") }
   }
 }
