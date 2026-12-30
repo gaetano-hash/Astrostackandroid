@@ -1,5 +1,7 @@
 name: APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -9,12 +11,20 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
-      # reuse one debug keystore across runs, otherwise every build is signed with a
-      # new key and Android refuses to install it over the previous version
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android
-          key: astrostack-debug-keystore
+      # one debug key for all builds: generate it once and commit it, so every
+      # APK keeps the same signature and Android installs updates over each other
+      - name: Ensure debug keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=AstroStack Debug, OU=Debug, O=AstroStack, C=IT"
+            git config user.email "actions@github.com"
+            git config user.name "github-actions"
+            git add -f debug.keystore
+            git commit -m "chore: commit debug keystore for stable signing"
+            git push
+          fi
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with: { name: AstroStack-apk, path: app/build/outputs/apk/debug/app-debug.apk }

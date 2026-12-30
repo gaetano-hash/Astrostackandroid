@@ -96,7 +96,7 @@ object Stars {
             val t = ((d - edge) / 2f).coerceIn(0f, 1f)  // 0 in the core, 1 at the rim
             val an = atan2(dy.toDouble(), dx.toDouble())
             val an2 = if (an < 0) an + 2 * PI else an
-            val pos = an2 * 12 / PI
+            val pos = (an2 * 12 / PI).toFloat()
             val k0 = min(23, pos.toInt()); val fr = pos - k0
             val bg = smooth[k0] * (1f - fr) + smooth[(k0 + 1) % 24] * fr
             plane[i] = bg + (plane[i] - bg) * t } } } }
