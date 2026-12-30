@@ -206,26 +206,36 @@ object Ops {
       if (!skip((x + b / 2f) / m.w, (y + b / 2f) / m.h)) at += intArrayOf(x, y) }
     require(at.size >= 4 * terms) { "Protected area too large" }
     fun basis(x: Int, y: Int) = (x.toDouble() / m.w - .5).let { u -> (y.toDouble() / m.h - .5).let { v -> doubleArrayOf(1.0, u, v, u * u, u * v, v * v) } }
+    // sample every colour first, then reject bright samples once on the channel
+    // average: all colours keep the same samples, so the fitted surfaces differ
+    // only in level and never in shape (differently kept samples per colour made
+    // the RBF fit differently shaped surfaces, and subtracting those left the
+    // large colour patches in the sky)
+    val all = Array(m.p.size) { c -> FloatArray(at.size) { k -> val (x0, y0) = at[k]
+      median(FloatArray(b * b) { m.p[c][(y0 + it / b) * m.w + x0 + it % b] }) } }
+    val avg = FloatArray(at.size) { k -> var s = 0f; for (c in all.indices) s += all[c][k]; s / all.size }
+    var keep = avg.indices.toList()
+    fun polyfit(v: FloatArray): DoubleArray {
+      val e = Array(terms) { DoubleArray(terms + 1) }
+      for (k in keep) { val t = basis(at[k][0] + b / 2, at[k][1] + b / 2)
+        for (r in 0 until terms) { for (n in 0 until terms) e[r][n] += t[r] * t[n]; e[r][terms] += t[r] * v[k] } }
+      for (n in 0 until terms) for (r in 0 until terms) if (r != n) { val f = e[r][n] / e[n][n]; for (z in n..terms) e[r][z] -= f * e[n][z] }
+      return DoubleArray(terms) { e[it][terms] / e[it][it] } }
+    repeat(6) {
+      val q = polyfit(avg)
+      val res = FloatArray(avg.size) { k -> val t = basis(at[k][0] + b / 2, at[k][1] + b / 2)
+        var v = 0.0; for (r in 0 until terms) v += q[r] * t[r]; avg[k] - v.toFloat() }
+      val mid = median(res); val sd = sigma(res, mid)
+      val next = avg.indices.filter { res[it] <= mid + sd && res[it] >= mid - 3 * sd }
+      if (next.size >= 3 * terms) keep = next }
     var sky = 0f  // one common sky level for all colours = neutral background
     for ((c, a) in m.p.withIndex()) {
       Progress.at(c.toFloat() / m.p.size, "Fitting sky")
-      val vals = FloatArray(at.size) { k -> val (x0, y0) = at[k]; median(FloatArray(b * b) { a[(y0 + it / b) * m.w + x0 + it % b] }) }
-      var keep = vals.indices.toList(); var q = DoubleArray(terms)
-      fun model(x: Int, y: Int): Float { val t = basis(x, y); var v = 0.0; for (k in 0 until terms) v += q[k] * t[k]; return v.toFloat() }
-      repeat(6) {
-        val e = Array(terms) { DoubleArray(terms + 1) }
-        for (k in keep) { val t = basis(at[k][0] + b / 2, at[k][1] + b / 2)
-          for (r in 0 until terms) { for (n in 0 until terms) e[r][n] += t[r] * t[n]; e[r][terms] += t[r] * vals[k] } }
-        for (n in 0 until terms) for (r in 0 until terms) if (r != n) { val f = e[r][n] / e[n][n]; for (z in n..terms) e[r][z] -= f * e[n][z] }
-        q = DoubleArray(terms) { e[it][terms] / e[it][it] }
-        val res = FloatArray(vals.size) { vals[it] - model(at[it][0] + b / 2, at[it][1] + b / 2) }
-        val mid = median(res); val sd = sigma(res, mid)
-        val next = vals.indices.filter { res[it] <= mid + sd && res[it] >= mid - 3 * sd }
-        if (next.size >= 3 * terms) keep = next }
+      val vals = all[c]
       val level = median(FloatArray(keep.size) { vals[keep[it]] })
       if (degree == 3) {
-        // radial basis functions on the kept samples, multiquadric with a constant
-        // term like Siril's RBF; evaluated on a coarse grid, bilinear per pixel
+        // radial basis functions on the common kept samples, multiquadric with
+        // constant and linear terms like Siril's RBF; evaluated on a coarse grid, bilinear per pixel
         val n = keep.size
         val cu = DoubleArray(n); val cv = DoubleArray(n)
         for (k in 0 until n) { cu[k] = (at[keep[k]][0] + b / 2).toDouble() / m.w - .5; cv[k] = (at[keep[k]][1] + b / 2).toDouble() / m.h - .5 }
@@ -233,32 +243,38 @@ object Ops {
         // surface stays smooth instead of following the noise of the samples,
         // like Siril's RBF smoothing parameter
         fun phi(dx: Double, dy: Double) = sqrt(dx * dx + dy * dy + .0225)
-        val g = Array(n + 1) { r -> DoubleArray(n + 1) { k -> if (r == n && k == n) 0.0 else if (r == n || k == n) 1.0 else phi(cu[r] - cu[k], cv[r] - cv[k]) + (if (r == k) 1e-3 else 0.0) } }
-        val rhs = DoubleArray(n + 1)
+        val g = Array(n + 3) { r -> DoubleArray(n + 3) { k ->
+          if (r < n && k < n) phi(cu[r] - cu[k], cv[r] - cv[k]) + (if (r == k) 1e-3 else 0.0)
+          else if (r < n) if (k == n) 1.0 else if (k == n + 1) cu[r] else cv[r]
+          else if (k < n) if (r == n) 1.0 else if (r == n + 1) cu[k] else cv[k]
+          else 0.0 } }
+        val rhs = DoubleArray(n + 3)
         for (i in 0 until n) rhs[i] = vals[keep[i]].toDouble()
-        for (col in 0..n) {
+        for (col in 0 until n + 3) {
           var piv = col
-          for (r in col + 1..n) if (abs(g[r][col]) > abs(g[piv][col])) piv = r
+          for (r in col + 1 until n + 3) if (abs(g[r][col]) > abs(g[piv][col])) piv = r
           if (abs(g[piv][col]) < 1e-12) continue
           if (piv != col) { val t = g[piv]; g[piv] = g[col]; g[col] = t; val tr = rhs[piv]; rhs[piv] = rhs[col]; rhs[col] = tr }
-          for (r in col + 1..n) { if (g[r][col] == 0.0) continue
+          for (r in col + 1 until n + 3) { if (g[r][col] == 0.0) continue
             val f = g[r][col] / g[col][col]
-            for (z in col..n) g[r][z] -= f * g[col][z]
+            for (z in col until n + 3) g[r][z] -= f * g[col][z]
             rhs[r] -= f * rhs[col] } }
-        val w = DoubleArray(n + 1)
-        for (r in n downTo 0) { var s = rhs[r]
-          for (z in r + 1..n) s -= g[r][z] * w[z]
+        val w = DoubleArray(n + 3)
+        for (r in n + 2 downTo 0) { var s = rhs[r]
+          for (z in r + 1 until n + 3) s -= g[r][z] * w[z]
           w[r] = if (abs(g[r][r]) > 1e-12) s / g[r][r] else 0.0 }
         val gw = 128; val gh = 128; val grid = FloatArray(gw * gh)
         for (gy in 0 until gh) for (gx in 0 until gw) { val uu = (gx + .5) / gw - .5; val vv = (gy + .5) / gh - .5
-          var s = w[n]; for (i in 0 until n) s += w[i] * phi(uu - cu[i], vv - cv[i])
+          var s = w[n] + w[n + 1] * uu + w[n + 2] * vv; for (i in 0 until n) s += w[i] * phi(uu - cu[i], vv - cv[i])
           grid[gy * gw + gx] = s.toFloat() }
         for (y in 0 until m.h) { val fy = (y + .5f) / m.h * (gh - 1); val y0 = fy.toInt().coerceIn(0, gh - 2); val ty = fy - y0
           for (x in 0 until m.w) { val fx = (x + .5f) / m.w * (gw - 1); val x0 = fx.toInt().coerceIn(0, gw - 2); val tx = fx - x0
             val v00 = grid[y0 * gw + x0]; val v10 = grid[y0 * gw + x0 + 1]
             val v01 = grid[(y0 + 1) * gw + x0]; val v11 = grid[(y0 + 1) * gw + x0 + 1]
             a[y * m.w + x] -= (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty } } }
-      else for (y in 0 until m.h) for (x in 0 until m.w) a[y * m.w + x] -= model(x, y)
+      else { val q = polyfit(vals)
+        for (y in 0 until m.h) for (x in 0 until m.w) { val t = basis(x, y)
+          var v = 0.0; for (k in 0 until terms) v += q[k] * t[k]; a[y * m.w + x] -= v.toFloat() } }
       sky += level / m.p.size
     }
     for (a in m.p) for (i in a.indices) a[i] += sky
