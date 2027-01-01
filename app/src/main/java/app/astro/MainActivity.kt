@@ -15,7 +15,7 @@ class MainActivity : Activity() {
   private var dark: Master? = null; private var flat: Master? = null
   private var busy = false; private var full = true; private var note = ""
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
-  private var dn = 1; private var dn2 = 1; private var raw = false; private var editing = -1; private var draft: Step? = null
+  private var dn = 1; private var dn2 = 1; private var ds = 1; private var raw = false; private var editing = -1; private var draft: Step? = null
   private var spotIdx = -1; private var syncing = false; private var fitted = false; private var bin2 = false
   private var cropMode = false; private var cropRect: IntArray? = null
   private val zoom = Matrix(); private val spotFracs = floatArrayOf(0.015f, 0.03f, 0.06f)
@@ -122,6 +122,7 @@ class MainActivity : Activity() {
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }
     button("Denoise ${dn}x") { val s = dn; dn = dn % 3 + 1; it.text = "Denoise ${dn}x"; edit("Denoise ${s}x") { Ops.denoise(it, s.toFloat()) } }
     button("Smooth ${dn2}x") { val s = dn2; dn2 = dn2 % 3 + 1; it.text = "Smooth ${dn2}x"; edit("Smooth ${s}x") { Ops.guided(it, s.toFloat()) } }
+    button("Despeckle ${ds}x") { val s = ds; ds = ds % 3 + 1; it.text = "Despeckle ${ds}x"; edit("Despeckle ${s}x") { Ops.despeckle(it, s.toFloat()) } }
     spotButton = button("Spot: off") { spotIdx = if (spotIdx >= 2) -1 else spotIdx + 1; syncTools() }
     button("Detail") { if (toolPanel.visibility == android.view.View.VISIBLE) closeTool()
       else { stretchPanel.visibility = android.view.View.GONE; buildToolSliders()

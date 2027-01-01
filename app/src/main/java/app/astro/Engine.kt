@@ -392,6 +392,48 @@ object Ops {
         I.copyInto(a, y0 * w, (y0 - yA) * w, (y0 - yA + rowsOut) * w) } }
     return m
   }
+
+  // salt-and-pepper filter: a pixel much darker than all eight of its
+  // neighbours is a cold pixel or a dark-subtraction residual, and a much
+  // brighter one is a hot pixel or a cosmic ray hit; both are replaced by the
+  // neighbour median; bright outliers only fire when the neighbourhood is flat
+  // sky at the image's own background level, so star cores and nebulosity are
+  // never touched; strength lowers the threshold (1x: 8 MAD, 3x: 2.7 MAD)
+  fun despeckle(m: Img, strength: Float = 1f): Img {
+    val w = m.w; val h = m.h; val k = 8f / strength
+    for ((c, a) in m.p.withIndex()) {
+      val gMed = median(a); val gSig = sigma(a, gMed)
+      val nb = FloatArray(8); val dv = FloatArray(8)
+      for (y0 in 0 until h step 256) {
+        Progress.at((c + y0.toFloat() / h) / m.p.size, "Despeckle")
+        val yA = max(0, y0 - 1); val yB = min(h, y0 + 257); val rows = yB - yA
+        val yEnd = min(h, y0 + 256)
+        val t = FloatArray(rows * w) { a[(yA + it / w) * w + it % w] }
+        val out = FloatArray((yEnd - y0) * w)
+        for (y in y0 until yEnd) {
+          val ty = y - yA
+          val r0 = (if (ty > 0) ty - 1 else 0) * w; val r1 = ty * w; val r2 = min(rows - 1, ty + 1) * w
+          for (x in 0 until w) {
+            val xm = if (x > 0) x - 1 else 0; val xp = if (x < w - 1) x + 1 else w - 1
+            nb[0] = t[r0 + xm]; nb[1] = t[r0 + x]; nb[2] = t[r0 + xp]
+            nb[3] = t[r1 + xm]; nb[4] = t[r1 + xp]
+            nb[5] = t[r2 + xm]; nb[6] = t[r2 + x]; nb[7] = t[r2 + xp]
+            for (q in 1..7) { val v = nb[q]; var j = q - 1
+              while (j >= 0 && nb[j] > v) { nb[j + 1] = nb[j]; j-- }
+              nb[j + 1] = v }
+            val med = (nb[3] + nb[4]) / 2f; val lo = nb[0]; val hi = nb[7]
+            for (q in 0..7) dv[q] = abs(nb[q] - med)
+            for (q in 1..7) { val v = dv[q]; var j = q - 1
+              while (j >= 0 && dv[j] > v) { dv[j + 1] = dv[j]; j-- }
+              dv[j + 1] = v }
+            val thr = max(k * (dv[3] + dv[4]) / 2f, .004f)
+            val v = t[r1 + x]
+            out[(y - y0) * w + x] = when {
+              v < lo - thr -> med
+              v > hi + thr && med < gMed + 5f * gSig -> med
+              else -> v } } }
+        out.copyInto(a, y0 * w) } }
+    return m }
 }
 
 class Star(val x: Double, val y: Double, val f: Float)
