@@ -22,6 +22,7 @@ class MainActivity : Activity() {
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
   private var starLayer: File? = null
+  private var splitNeural = false
   // stretch is a non-destructive chain of steps applied to the linear image at preview and export
   private class Step(val kind: Int, val target: Float)
   private val chain = ArrayList<Step>()
@@ -120,7 +121,13 @@ class MainActivity : Activity() {
           starLayer = f; m } }.show() }
     button("Restore stars") { val f = starLayer
       if (f == null || !f.exists()) say("Remove stars first") else edit("Restore stars") { m -> Stars.restore(m, f) } }
-    button("Star mask") { edit("Star mask") { Stars.mask(it) } }
+    button("Split stars") {
+      if (img == null) say("Open an image first") else {
+        val neural = StarNet.available(this)
+        val opts = if (neural) arrayOf("Neural network", "Classic algorithm") else arrayOf("Classic algorithm")
+        android.app.AlertDialog.Builder(this).setTitle("Split stars: saves starless + stars only")
+          .setItems(opts) { _, k -> splitNeural = neural && k == 0
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 8) }.show() } }
     button("Denoise ${dn}x") { val s = dn; dn = dn % 3 + 1; it.text = "Denoise ${dn}x"; edit("Denoise ${s}x") { Ops.denoise(it, s.toFloat()) } }
     button("Smooth ${dn2}x") { val s = dn2; dn2 = dn2 % 3 + 1; it.text = "Smooth ${dn2}x"; edit("Smooth ${s}x") { Ops.guided(it, s.toFloat()) } }
     button("Despeckle ${ds}x") { val s = ds; ds = ds % 3 + 1; it.text = "Despeckle ${ds}x"; edit("Despeckle ${s}x") { Ops.despeckle(it, s.toFloat()) } }
@@ -255,8 +262,10 @@ class MainActivity : Activity() {
         for (k in 0..2) row(names[k], 200, { tonalVals[k] }, { tonalVals[k] = it }, { "${it - 100}" }) }
       2 -> row("Strength", 100, { structVal }, { structVal = it }, { "$it%" })
       else -> row("Strength", 100, { ambVal }, { ambVal = it }, { "$it%" }) } }
-  // live preview on a downscaled copy: the wavelet stride is scaled by the same
-  // factor, so the preview shows the true spatial scales of the full image;
+  // live preview on a downscaled copy: the copy is s times smaller, so the
+  // scales it shows are s times coarser than the full image, the closest a
+  // 512 px copy gets (scaling the wavelet stride too would square the error
+  // and paint a coarse pattern Apply never makes);
   // only one preview runs at a time, because a slider drag fires dozens of
   // events per second and one thread each would exhaust the heap and crash:
   // later events just mark it dirty, and the latest values win when the
@@ -270,7 +279,7 @@ class MainActivity : Activity() {
         val s = maxOf(1, maxOf(m.w, m.h) / 512)
         val w = m.w / s; val h = m.h / s
         val copy = Img(w, h, Array(m.p.size) { c -> FloatArray(w * h) { i -> m.p[c][(i / w) * s * m.w + (i % w) * s] } })
-        applyDetail(copy, s)
+        applyDetail(copy, 1)
         val b = bitmap(copy, 2048)
         runOnUiThread { if (gen == previewGen && toolPanel.visibility == android.view.View.VISIBLE) { shown = b; draw() } } }
       catch (e: Throwable) { runOnUiThread { say("Preview failed: ${e.message}") } }
@@ -423,6 +432,42 @@ class MainActivity : Activity() {
         contentResolver.openOutputStream(uris[0])!!.use { Tiff.write(m, it, chainCurve(m)) } }
       6 -> work("Save") { val m = img!!
         contentResolver.openOutputStream(uris[0])!!.use { bitmap(m, 100000).compress(Bitmap.CompressFormat.PNG, 100, it) } }
+      8 -> work("Split stars") { val m = img!!
+        // the working image stays untouched: the original is snapshotted to
+        // disk, the starless is built in place, both files are written with
+        // the current stretch, and the original is read back into the same
+        // arrays; the stars file is the stretched original minus the
+        // stretched starless, so editing the starless elsewhere and adding
+        // the stars back restores the stretched original
+        val f = chainCurve(m)
+        val snap = File(cacheDir, "split.raw"); Disk.save(m, snap)
+        try {
+          val blobs = Stars.detect(m).sortedByDescending { it.r }
+          val ok = splitNeural && StarNet.remove(m, this)
+          if (!splitNeural || !ok) Stars.erase(m, blobs)
+          note = " · ${blobs.size} stars"
+          val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(uris[0],
+            android.provider.DocumentsContract.getTreeDocumentId(uris[0]))
+          val u1 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/tiff", "starless.tif")
+          contentResolver.openOutputStream(u1)!!.use { Tiff.write(m, it, f) }
+          Progress.at(.9f, "Stars only")
+          val buf = FloatArray(128 * m.w)
+          java.io.RandomAccessFile(snap, "r").use { r ->
+            for (c in m.p.indices) { val p = m.p[c]; val base = c.toLong() * m.w * m.h
+              var g = 0
+              while (g < p.size) { val len = minOf(buf.size, p.size - g)
+                Disk.read(r, base + g, buf, len)
+                for (j in 0 until len) {
+                  val o = if (f == null) buf[j] else f.invoke(buf[j])
+                  val s = if (f == null) p[g + j] else f.invoke(p[g + j])
+                  p[g + j] = (o - s).coerceIn(0f, 1f) }
+                g += len } } }
+          val u2 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/tiff", "stars.tif")
+          contentResolver.openOutputStream(u2)!!.use { Tiff.write(m, it, null) } }
+        finally {
+          java.io.RandomAccessFile(snap, "r").use { r ->
+            for (c in m.p.indices) Disk.read(r, c.toLong() * m.w * m.h, m.p[c]) }
+          snap.delete() } }
     }
   }
 }

@@ -239,19 +239,4 @@ object Stars {
             val orig = FloatArray(c) { d.readFloat() }
             for (k in 0 until c) { val plane = m.p[k]; plane[i] = orig[k] * v + plane[i] * (1f - v) } } } } }
     return m }
-
-  // a mono image, bright where the stars are: save it like any other image
-  fun mask(m: Img): Img {
-    val blobs = detect(m)
-    val w = m.w; val h = m.h
-    val out = Img(w, h, Array(1) { FloatArray(w * h) }); val p = out.p[0]
-    for ((n, b) in blobs.withIndex()) {
-      Progress.at(.5f + .5f * n / max(1, blobs.size), "Star mask")
-      val rMax = (b.r + 2).toInt()
-      for (dy in -rMax..rMax) { val y = b.y + dy; if (y < 0 || y >= h) continue
-        for (dx in -rMax..rMax) { val x = b.x + dx; if (x < 0 || x >= w) continue
-          val d = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-          val v = (1f - d / (b.r + 2f)).coerceIn(0f, 1f)
-          val i = y * w + x; if (v > p[i]) p[i] = v } } }
-    return out }
 }

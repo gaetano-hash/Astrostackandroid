@@ -137,66 +137,89 @@ object Ops {
   // ---- detail tools: one à trous wavelet core ----
   // Siril's wavelet tool and the Snapseed-style presets all live here: each of
   // the five levels' detail goes back multiplied by flat[level] plus a term
-  // weighted by the local brightness (shadows, midtones, highlights weights
-  // derived from the residual, so the response moves smoothly and never
-  // halos); stride scales every level's step, so a subsampled preview shows
-  // the same spatial scales as the full image; stride 1 runs the full image in
-  // strips with a 64 row overlap like denoise (the five levels reach 62 rows),
+  // weighted by the pixel's brightness (shadows, midtones, highlights weights
+  // relative to the image's own range); stride 1 runs the full image in strips
+  // with a 64 row overlap like denoise (the five levels reach 62 rows),
   // stride > 1 runs whole planes
+  private val detKern = floatArrayOf(.0625f, .25f, .375f, .25f, .0625f)
+  private fun detBlur(src: FloatArray, w: Int, horiz: Boolean, s: Int) = FloatArray(src.size) { i -> var v = 0f
+    val h = src.size / w
+    val x = i % w; val y = i / w
+    for (n in -2..2) v += detKern[n + 2] * src[if (horiz) y * w + (x + n * s).coerceIn(0, w - 1) else (y + n * s).coerceIn(0, h - 1) * w + x]
+    v }
+  // the five detail planes plus the residual they leave behind
+  private fun atrous(a: FloatArray, w: Int, stride: Int): Array<FloatArray> {
+    var cur = a
+    val out = Array(6) { FloatArray(a.size) }
+    for (level in 0..4) { val s = stride shl level
+      val next = detBlur(detBlur(cur, w, true, s), w, false, s)
+      for (i in a.indices) out[level][i] = cur[i] - next[i]
+      cur = next }
+    out[5] = cur
+    return out }
   fun detail(m: Img, flat: FloatArray, tone: FloatArray? = null, stride: Int = 1): Img {
     val w = m.w; val h = m.h
-    if (stride > 1) {
-      for ((c, a) in m.p.withIndex()) { Progress.at(c.toFloat() / m.p.size, "Detail")
-        waveGain(a, w, flat, tone, stride).copyInto(a) }
-      return m }
     for ((c, a) in m.p.withIndex()) {
+      Progress.at(c.toFloat() / m.p.size, "Detail")
+      // the tone weights and the clip floor are anchored to the plane's own
+      // range: the image is linear, where the sky sits at a few thousandths,
+      // so an absolute 0..1 brightness makes every pixel a shadow and the
+      // midtones and highlights sliders do nothing; the tonal span comes from
+      // the residual of a downscaled copy, because the plane's own top
+      // percentiles are star cores, which would push the nebulosity into the
+      // shadows too
+      val st = max(1, a.size / 100000)
+      val smp = FloatArray((a.size + st - 1) / st) { a[it * st] }; smp.sort()
+      val med = smp[smp.size / 2]
+      val floor = max(med - 2.5f * sigma(a, med), 0f)
+      val k = max(1, max(w, h) / 256); val sw = max(1, w / k); val sh = max(1, h / k)
+      val sres = atrous(FloatArray(sw * sh) { i -> a[(i / sw) * k * w + (i % sw) * k] }, sw, 1)[5]
+      val sst = max(1, sres.size / 100000)
+      val ss = FloatArray((sres.size + sst - 1) / sst) { sres[it * sst] }; ss.sort()
+      val span = max(ss[(ss.size * 99) / 100] - med, 1e-4f)
+      if (stride > 1) { waveGain(a, w, flat, tone, stride, med, span, floor).copyInto(a); continue }
       var tail = FloatArray(0)
       for (y0 in 0 until h step 256) {
         Progress.at((c + y0.toFloat() / h) / m.p.size, "Detail")
         val above = tail.size / w; val rows = min(256, h - y0); val end = min(h, y0 + 320)
         val tile = FloatArray((above + end - y0) * w); tail.copyInto(tile); a.copyInto(tile, above * w, y0 * w, end * w)
-        val res = waveGain(tile, w, flat, tone, 1)
+        val res = waveGain(tile, w, flat, tone, 1, med, span, floor)
         tail = a.copyOfRange(max(0, y0 + rows - 64) * w, (y0 + rows) * w)
         res.copyInto(a, y0 * w, above * w, (above + rows) * w) } }
     return m }
 
-  private fun waveGain(a: FloatArray, w: Int, flat: FloatArray, tone: FloatArray?, stride: Int): FloatArray {
-    val h = a.size / w; var cur = a
-    val kern = floatArrayOf(.0625f, .25f, .375f, .25f, .0625f)
-    fun blur(src: FloatArray, horiz: Boolean, s: Int) = FloatArray(src.size) { i -> var v = 0f
-      val x = i % w; val y = i / w
-      for (n in -2..2) v += kern[n + 2] * src[if (horiz) y * w + (x + n * s).coerceIn(0, w - 1) else (y + n * s).coerceIn(0, h - 1) * w + x]
-      v }
-    val det = Array(5) { FloatArray(a.size) }
-    for (level in 0..4) { val s = stride shl level
-      val next = blur(blur(cur, true, s), false, s)
-      for (i in a.indices) det[level][i] = cur[i] - next[i]
-      cur = next }
-    // cur is now the residual: the local mean the details oscillate around
+  private fun waveGain(a: FloatArray, w: Int, flat: FloatArray, tone: FloatArray?, stride: Int,
+                       med: Float, span: Float, floor: Float): FloatArray {
+    val lv = atrous(a, w, stride); val res = lv[5]
     val out = FloatArray(a.size)
     val sS = tone?.get(0) ?: 0f; val sM = tone?.get(1) ?: 0f; val sH = tone?.get(2) ?: 0f
     for (i in a.indices) {
-      val r = cur[i].coerceIn(0f, 1f)
+      // the pixel's brightness relative to the image's own range, 0 at the sky
+      val r = ((a[i] - med) / span).coerceIn(0f, 1f)
       val wS = (1f - r) * (1f - r); val wH = r * r
       val add = sS * wS + sM * (1f - wS - wH) + sH * wH
-      var v = cur[i]
-      for (l in 0..4) v += (flat[l] + add) * det[l][i]
-      out[i] = v }
+      var v = res[i]
+      for (l in 0..4) v += (flat[l] + add) * lv[l][i]
+      // amplifying noise on the linear image digs dips under the display's
+      // black point, which shows as a field of black dots: nothing goes below
+      // the floor, and a pixel that was already below it keeps its original
+      // value, so 100% stays a true no-op
+      out[i] = max(v, min(a[i], floor)) }
     return out }
 
   // Snapseed's Ambience: local contrast in every scale weighted towards the
-  // shadows, then a shadow lift with a small highlight pull and saturation
+  // shadows, plus a touch of saturation; the shadow lift of the original is
+  // gone: on the linear image the autostretch re-anchors the sky, so the lift
+  // only flattened the nebulosity into it
   fun ambience(m: Img, s: Float, stride: Int = 1): Img {
     detail(m, floatArrayOf(1f + .9f * s, 1f + .7f * s, 1f + .5f * s, 1f + .3f * s, 1f + .15f * s),
       floatArrayOf(.6f * s, .3f * s, 0f), stride)
-    fun lift(v: Float) = (v + .3f * s * (1f - v) * (1f - v) - .12f * s * v * v * v).coerceIn(0f, 1f)
     if (m.p.size == 3) { val p0 = m.p[0]; val p1 = m.p[1]; val p2 = m.p[2]; val k = 1f + .5f * s
-      for (i in p0.indices) { val v0 = lift(p0[i]); val v1 = lift(p1[i]); val v2 = lift(p2[i])
-        val l = (v0 + v1 + v2) / 3f
-        p0[i] = (l + (v0 - l) * k).coerceIn(0f, 1f)
-        p1[i] = (l + (v1 - l) * k).coerceIn(0f, 1f)
-        p2[i] = (l + (v2 - l) * k).coerceIn(0f, 1f) } }
-    else for (a in m.p) for (i in a.indices) a[i] = lift(a[i])
+      for (i in p0.indices) {
+        val l = (p0[i] + p1[i] + p2[i]) / 3f
+        p0[i] = (l + (p0[i] - l) * k).coerceIn(0f, 1f)
+        p1[i] = (l + (p1[i] - l) * k).coerceIn(0f, 1f)
+        p2[i] = (l + (p2[i] - l) * k).coerceIn(0f, 1f) } }
     return m }
   // crop to a rectangle
   fun crop(m: Img, x0: Int, y0: Int, x1: Int, y1: Int): Img {
