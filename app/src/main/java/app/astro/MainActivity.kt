@@ -235,16 +235,16 @@ class MainActivity : Activity() {
       else -> Ops.ambience(m, ambVal / 100f, stride) } }
   private fun buildToolSliders() {
     toolSliders.removeAllViews()
-    fun row(label: String, max: Int, get: () -> Int, set: (Int) -> Unit, fmt: (Int) -> String) {
+    fun row(label: String, cap: Int, get: () -> Int, set: (Int) -> Unit, fmt: (Int) -> String) {
       val valText = TextView(this)
-      val seek = SeekBar(this).apply { this.max = max; progress = get()
+      val seek = SeekBar(this).apply { this.max = cap; progress = get()
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
           override fun onProgressChanged(b: SeekBar, p: Int, u: Boolean) { set(p); valText.text = fmt(p); livePreview() }
           override fun onStartTrackingTouch(b: SeekBar) {}
           override fun onStopTrackingTouch(b: SeekBar) {} }) }
       valText.text = fmt(get())
       toolSliders.addView(LinearLayout(this).apply {
-        addView(TextView(this).apply { text = label })
+        addView(TextView(this@MainActivity).apply { text = label })
         addView(seek, LinearLayout.LayoutParams(0, -2, 1f))
         addView(valText) }) }
     when (toolSel.selectedItemPosition) {
