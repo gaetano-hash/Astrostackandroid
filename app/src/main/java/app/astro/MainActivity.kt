@@ -102,9 +102,20 @@ class MainActivity : Activity() {
     button("Background") { edit("Background") { Ops.background(it, degree) { x, y -> areas.any { r -> r.contains(x, y) } } } }
     button("Solve + color") { askSolve() }
     button("Remove green") { edit("Remove green") { Ops.removeGreen(it) } }
-    button("Remove stars") { edit("Remove stars") { m ->
-      val f = File(cacheDir, "stars.layer"); val n = Stars.remove(m, f); starLayer = f
-      note = " · $n stars"; m } }
+    button("Remove stars") {
+      val neural = StarNet.available(this)
+      val opts = if (neural) arrayOf("Neural network", "Classic algorithm") else arrayOf("Classic algorithm")
+      android.app.AlertDialog.Builder(this).setTitle("Remove stars").setItems(opts) { _, k ->
+        edit(if (neural && k == 0) "Starless" else "Remove stars") { m ->
+          val f = File(cacheDir, "stars.layer")
+          if (neural && k == 0) {
+            val blobs = Stars.detect(m).sortedByDescending { it.r }
+            Stars.writeLayer(m, blobs, f)
+            val ok = StarNet.remove(m, this)
+            if (!ok) Stars.erase(m, blobs)
+            note = if (ok) " · neural" else " · ${blobs.size} stars" }
+          else { val n = Stars.remove(m, f); note = " · $n stars" }
+          starLayer = f; m } }.show() }
     button("Restore stars") { val f = starLayer
       if (f == null || !f.exists()) say("Remove stars first") else edit("Restore stars") { m -> Stars.restore(m, f) } }
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }

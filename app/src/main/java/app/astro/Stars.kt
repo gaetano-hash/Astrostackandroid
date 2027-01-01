@@ -101,7 +101,7 @@ object Stars {
 
   // original pixels under the discs with their mask value, so Restore stars can
   // put the stars back after further edits; only the disc pixels are stored
-  private fun writeLayer(m: Img, blobs: List<Blob>, f: File) {
+  fun writeLayer(m: Img, blobs: List<Blob>, f: File) {
     DataOutputStream(BufferedOutputStream(FileOutputStream(f))).use { d ->
       d.writeInt(blobs.size)
       for (b in blobs) {
@@ -122,6 +122,11 @@ object Stars {
   fun remove(m: Img, layer: File? = null): Int {
     val blobs = detect(m).sortedByDescending { it.r }
     if (layer != null) writeLayer(m, blobs, layer)
+    return erase(m, blobs) }
+
+  // harmonic inpainting sky rebuild for the given discs, public so the neural
+  // star removal can save its layer and fall back here when the model is missing
+  fun erase(m: Img, blobs: List<Blob>): Int {
     if (blobs.isEmpty()) return 0
     val w = m.w; val h = m.h
     // blob grid: the boundary samples of a star must skip the discs of the others
