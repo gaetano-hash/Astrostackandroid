@@ -16,10 +16,9 @@ class MainActivity : Activity() {
   private var busy = false; private var full = true; private var note = ""
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
   private var dn = 1; private var dn2 = 1; private var raw = false; private var editing = -1; private var draft: Step? = null
-  private var spotIdx = -1; private var sharpIdx = -1; private var syncing = false; private var fitted = false; private var bin2 = false
+  private var spotIdx = -1; private var syncing = false; private var fitted = false; private var bin2 = false
   private var cropMode = false; private var cropRect: IntArray? = null
   private val zoom = Matrix(); private val spotFracs = floatArrayOf(0.015f, 0.03f, 0.06f)
-  private val sharpFracs = floatArrayOf(0.2f, 0.4f, 0.7f)
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var progress: ProgressBar
   private lateinit var undoButton: Button; private lateinit var redoButton: Button
   private var starLayer: File? = null
@@ -29,7 +28,10 @@ class MainActivity : Activity() {
   private lateinit var rawButton: Button
   private lateinit var stretchPanel: LinearLayout; private lateinit var spin: Spinner; private lateinit var sSeek: SeekBar
   private lateinit var sValue: TextView; private lateinit var stepsRow: LinearLayout; private lateinit var delButton: Button
-  private lateinit var spotButton: Button; private lateinit var sharpButton: Button
+  private lateinit var spotButton: Button
+  private lateinit var toolPanel: LinearLayout; private lateinit var toolSel: Spinner; private lateinit var toolSliders: LinearLayout
+  private val waveVals = IntArray(5) { 100 }; private val tonalVals = IntArray(3) { 100 }
+  private var structVal = 0; private var ambVal = 0; private var previewGen = 0
   // history: up to depth saved states on disk, undo and redo
   private class Snap(val w: Int, val h: Int, val c: Int)
   private val undoQ = ArrayDeque<Snap>(); private val redoQ = ArrayDeque<Snap>()
@@ -69,11 +71,10 @@ class MainActivity : Activity() {
             if (tap) {
               if (System.currentTimeMillis() - lastTap < 350) { lastTap = 0; fitMatrix() }
               else { lastTap = System.currentTimeMillis()
-                if ((spotIdx >= 0 || sharpIdx >= 0) && img != null) { val p = bmp(e.x, e.y); val m = img!!
+                if (spotIdx >= 0 && img != null) { val p = bmp(e.x, e.y); val m = img!!
                   val fx = (p[0] / b.width * m.w).toInt().coerceIn(0, m.w - 1)
                   val fy = (p[1] / b.height * m.h).toInt().coerceIn(0, m.h - 1)
-                  if (spotIdx >= 0) edit("Spot fix") { mm -> Ops.spot(mm, fx, fy, spotFracs[spotIdx]) }
-                  else edit("Sharpen") { mm -> Ops.sharpen(mm, fx, fy, sharpFracs[sharpIdx]) } } } }
+                  edit("Spot fix") { mm -> Ops.spot(mm, fx, fy, spotFracs[spotIdx]) } } } }
             else if (protect) { val p0 = bmp(sx, sy); val p1 = bmp(e.x, e.y)
               areas += RectF(minOf(p0[0], p1[0]) / b.width, minOf(p0[1], p1[1]) / b.height,
                 maxOf(p0[0], p1[0]) / b.width, maxOf(p0[1], p1[1]) / b.height)
@@ -121,10 +122,10 @@ class MainActivity : Activity() {
     button("Star mask") { edit("Star mask") { Stars.mask(it) } }
     button("Denoise ${dn}x") { val s = dn; dn = dn % 3 + 1; it.text = "Denoise ${dn}x"; edit("Denoise ${s}x") { Ops.denoise(it, s.toFloat()) } }
     button("Smooth ${dn2}x") { val s = dn2; dn2 = dn2 % 3 + 1; it.text = "Smooth ${dn2}x"; edit("Smooth ${s}x") { Ops.guided(it, s.toFloat()) } }
-    spotButton = button("Spot: off") { spotIdx = if (spotIdx >= 2) -1 else spotIdx + 1
-      if (spotIdx >= 0) sharpIdx = -1; syncTools() }
-    sharpButton = button("Sharp: off") { sharpIdx = if (sharpIdx >= 2) -1 else sharpIdx + 1
-      if (sharpIdx >= 0) spotIdx = -1; syncTools() }
+    spotButton = button("Spot: off") { spotIdx = if (spotIdx >= 2) -1 else spotIdx + 1; syncTools() }
+    button("Detail") { if (toolPanel.visibility == android.view.View.VISIBLE) closeTool()
+      else { stretchPanel.visibility = android.view.View.GONE; buildToolSliders()
+        toolPanel.visibility = android.view.View.VISIBLE; livePreview() } }
     button("Crop: off") {
       if (!cropMode) { cropMode = true; cropRect = null; it.text = "Crop: set" }
       else { val r = cropRect
@@ -171,12 +172,24 @@ class MainActivity : Activity() {
     stretchPanel.addView(HorizontalScrollView(this).apply { addView(stepsRow) })
     stretchPanel.addView(delButton)
     root.addView(stretchPanel)
+    toolSel = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, listOf("Wavelets", "Tonal contrast", "Structure", "Ambience")).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) } }
+    toolSel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+      override fun onNothingSelected(p: AdapterView<*>?) {}
+      override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
+        if (toolPanel.visibility == android.view.View.VISIBLE) { buildToolSliders(); livePreview() } } }
+    toolSliders = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    toolPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
+    toolPanel.addView(LinearLayout(this).apply {
+      addView(toolSel, LinearLayout.LayoutParams(0, -2, 1f))
+      addView(Button(this@MainActivity).apply { text = "Apply"; setOnClickListener { applyTool() } })
+      addView(Button(this@MainActivity).apply { text = "Close"; setOnClickListener { closeTool() } }) })
+    toolPanel.addView(toolSliders)
+    root.addView(toolPanel)
     setContentView(root)
   }
   private fun stepName(k: Int) = when (k) { 1 -> "asinh"; 2 -> "bp"; else -> "MTF" }
   private fun syncTools() {
-    spotButton.text = if (spotIdx < 0) "Spot: off" else "Spot: " + listOf("S", "M", "L")[spotIdx]
-    sharpButton.text = if (sharpIdx < 0) "Sharp: off" else "Sharp: " + listOf("S", "M", "L")[sharpIdx] }
+    spotButton.text = if (spotIdx < 0) "Spot: off" else "Spot: " + listOf("S", "M", "L")[spotIdx] }
   private fun stretchInfo() = if (chain.isEmpty()) "" else " · stretch " + chain.joinToString(" ") {
     stepName(it.kind) + " " + (it.target * 100).toInt() }
   // MTF and asinh steps move the background a fraction of what is left towards
@@ -200,6 +213,7 @@ class MainActivity : Activity() {
     return { x -> var v = x; for (f in funcs) v = f(v); v } }
   // stretch controls docked at the bottom: the image stays visible while trying
   private fun openStretch() { editing = -1; draft = null; delButton.visibility = android.view.View.GONE
+    toolPanel.visibility = android.view.View.GONE; previewGen++
     refreshSteps(); stretchPanel.visibility = android.view.View.VISIBLE
     sValue.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + sSeek.progress + "% (new step)" }
   private fun closeStretch(save: Boolean) {
@@ -207,6 +221,52 @@ class MainActivity : Activity() {
       else if (sStrength() > 0f) chain += Step(spin.selectedItemPosition, sStrength()) }
     draft = null; editing = -1; stretchPanel.visibility = android.view.View.GONE
     work("Preview") {} }
+  // the Detail panel: wavelets, tonal contrast, structure and ambience, with a
+  // live preview on a downscaled copy; Apply bakes the sliders as one undo
+  // step and stays open, so several presses cumulate
+  private fun closeTool() { toolPanel.visibility = android.view.View.GONE; previewGen++; work("Preview") {} }
+  private fun applyTool() { edit(toolSel.selectedItem.toString()) { m -> applyDetail(m, 1); m } }
+  private fun applyDetail(m: Img, stride: Int) {
+    when (toolSel.selectedItemPosition) {
+      0 -> Ops.detail(m, FloatArray(5) { waveVals[it] / 100f }, null, stride)
+      1 -> Ops.detail(m, FloatArray(5) { 1f }, floatArrayOf((tonalVals[0] - 100) * .008f, (tonalVals[1] - 100) * .008f, (tonalVals[2] - 100) * .008f), stride)
+      2 -> { val s = structVal / 100f
+        Ops.detail(m, floatArrayOf(1f + 1.2f * s, 1f + .8f * s, 1f + .4f * s, 1f + .15f * s, 1f), null, stride) }
+      else -> Ops.ambience(m, ambVal / 100f, stride) } }
+  private fun buildToolSliders() {
+    toolSliders.removeAllViews()
+    fun row(label: String, max: Int, get: () -> Int, set: (Int) -> Unit, fmt: (Int) -> String) {
+      val valText = TextView(this)
+      val seek = SeekBar(this).apply { this.max = max; progress = get()
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+          override fun onProgressChanged(b: SeekBar, p: Int, u: Boolean) { set(p); valText.text = fmt(p); livePreview() }
+          override fun onStartTrackingTouch(b: SeekBar) {}
+          override fun onStopTrackingTouch(b: SeekBar) {} }) }
+      valText.text = fmt(get())
+      toolSliders.addView(LinearLayout(this).apply {
+        addView(TextView(this).apply { text = label })
+        addView(seek, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(valText) }) }
+    when (toolSel.selectedItemPosition) {
+      0 -> for (k in 1..5) row("Scale $k", 250, { waveVals[k - 1] }, { waveVals[k - 1] = it }, { "$it%" })
+      1 -> { val names = arrayOf("Shadows", "Midtones", "Highlights")
+        for (k in 0..2) row(names[k], 200, { tonalVals[k] }, { tonalVals[k] = it }, { "${it - 100}" }) }
+      2 -> row("Strength", 100, { structVal }, { structVal = it }, { "$it%" })
+      else -> row("Strength", 100, { ambVal }, { ambVal = it }, { "$it%" }) } }
+  // live preview on a downscaled copy: the wavelet stride is scaled by the same
+  // factor, so the preview shows the true spatial scales of the full image
+  private fun livePreview() {
+    if (busy || img == null) return
+    val m = img!!; val gen = ++previewGen
+    thread {
+      try {
+        val s = maxOf(1, maxOf(m.w, m.h) / 1024)
+        val w = m.w / s; val h = m.h / s
+        val copy = Img(w, h, Array(m.p.size) { c -> FloatArray(w * h) { i -> m.p[c][(i / w) * s * m.w + (i % w) * s] } })
+        applyDetail(copy, s)
+        val b = bitmap(copy, 2048)
+        runOnUiThread { if (gen == previewGen && toolPanel.visibility == android.view.View.VISIBLE) { shown = b; draw() } } }
+      catch (e: Throwable) { runOnUiThread { say("Preview failed: ${e.message}") } } } }
   private fun sStrength() = sSeek.progress / 100f
   private fun updStretch() { if (syncing) return
     sValue.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + sSeek.progress + "%" +

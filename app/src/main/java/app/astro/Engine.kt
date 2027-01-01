@@ -134,52 +134,69 @@ object Ops {
           val fill = bg[c] + (kotlin.random.Random.nextFloat() * 2f - 1f) * sd[c]
           m.p[c][i] = m.p[c][i] * (1f - w) + fill * w } } }
     return m }
-  // local sharpen (clarity): unsharp mask inside a big disk that fades radially,
-  // so one or two taps cover a whole nebula; the blur is computed at low
-  // resolution to stay fast, the amount is gentle and dark pixels are protected
-  fun sharpen(m: Img, cx: Int, cy: Int, frac: Float): Img {
-    val r = (minOf(m.w, m.h) * frac).toInt().coerceAtLeast(16)
-    val ds = maxOf(1, r / 48)
-    val x0 = (cx - r).coerceAtLeast(0); val x1 = (cx + r).coerceAtMost(m.w)
-    val y0 = (cy - r).coerceAtLeast(0); val y1 = (cy + r).coerceAtMost(m.h)
-    if (x1 - x0 < 2 || y1 - y0 < 2) return m
-    val lw = (x1 - x0 + ds - 1) / ds; val lh = (y1 - y0 + ds - 1) / ds
-    if (lw < 2 || lh < 2) return m
-    fun box(a: FloatArray, w: Int, h: Int, rad: Int): FloatArray {
-      val n = 2 * rad + 1
-      val t = FloatArray(w * h)
-      for (y in 0 until h) { var s = 0f
-        for (k in -rad..rad) s += a[y * w + k.coerceIn(0, w - 1)]
-        for (x in 0 until w) { t[y * w + x] = s / n
-          s += a[y * w + (x + rad + 1).coerceIn(0, w - 1)] - a[y * w + (x - rad).coerceIn(0, w - 1)] } }
-      val o = FloatArray(w * h)
-      for (x in 0 until w) { var s = 0f
-        for (k in -rad..rad) s += t[k.coerceIn(0, h - 1) * w + x]
-        for (y in 0 until h) { o[y * w + x] = s / n
-          s += t[(y + rad + 1).coerceIn(0, h - 1) * w + x] - t[(y - rad).coerceIn(0, h - 1) * w + x] } }
-      return o }
-    val br = maxOf(1, minOf(lw, lh) / 24)
-    for (c in m.p.indices) {
-      val lo = FloatArray(lw * lh)
-      for (y in 0 until lh) for (x in 0 until lw) {
-        var s = 0f; var n = 0
-        for (j in 0 until ds) for (i in 0 until ds) { val gx = x0 + x * ds + i; val gy = y0 + y * ds + j
-          if (gx < m.w && gy < m.h) { s += m.p[c][gy * m.w + gx]; n++ } }
-        lo[y * lw + x] = s / maxOf(n, 1) }
-      val blur = box(box(lo, lw, lh, br), lw, lh, br)
-      for (y in y0 until y1) for (x in x0 until x1) {
-        val d = Math.hypot((x - cx).toDouble(), (y - cy).toDouble()).toFloat()
-        if (d >= r) continue
-        val w = (0.5 * (1.0 + cos(PI * d / r))).toFloat()
-        val fx = (x - x0).toFloat() / ds; val fy = (y - y0).toFloat() / ds
-        val lx = fx.toInt().coerceIn(0, lw - 2); val ly = fy.toInt().coerceIn(0, lh - 2)
-        val tx = (fx - lx).coerceIn(0f, 1f); val ty = (fy - ly).coerceIn(0f, 1f)
-        val b00 = blur[ly * lw + lx]; val b10 = blur[ly * lw + lx + 1]
-        val b01 = blur[(ly + 1) * lw + lx]; val b11 = blur[(ly + 1) * lw + lx + 1]
-        val b = (b00 * (1 - tx) + b10 * tx) * (1 - ty) + (b01 * (1 - tx) + b11 * tx) * ty
-        val v = m.p[c][y * m.w + x]
-        val det = v - b
-        m.p[c][y * m.w + x] = v + 0.4f * w * (if (det > 0f) det else maxOf(det, -0.5f * v)) } }
+  // ---- detail tools: one à trous wavelet core ----
+  // Siril's wavelet tool and the Snapseed-style presets all live here: each of
+  // the five levels' detail goes back multiplied by flat[level] plus a term
+  // weighted by the local brightness (shadows, midtones, highlights weights
+  // derived from the residual, so the response moves smoothly and never
+  // halos); stride scales every level's step, so a subsampled preview shows
+  // the same spatial scales as the full image; stride 1 runs the full image in
+  // strips with a 64 row overlap like denoise (the five levels reach 62 rows),
+  // stride > 1 runs whole planes
+  fun detail(m: Img, flat: FloatArray, tone: FloatArray? = null, stride: Int = 1): Img {
+    val w = m.w; val h = m.h
+    if (stride > 1) {
+      for ((c, a) in m.p.withIndex()) { Progress.at(c.toFloat() / m.p.size, "Detail")
+        waveGain(a, w, flat, tone, stride).copyInto(a) }
+      return m }
+    for ((c, a) in m.p.withIndex()) {
+      var tail = FloatArray(0)
+      for (y0 in 0 until h step 256) {
+        Progress.at((c + y0.toFloat() / h) / m.p.size, "Detail")
+        val above = tail.size / w; val rows = min(256, h - y0); val end = min(h, y0 + 320)
+        val tile = FloatArray((above + end - y0) * w); tail.copyInto(tile); a.copyInto(tile, above * w, y0 * w, end * w)
+        val res = waveGain(tile, w, flat, tone, 1)
+        tail = a.copyOfRange(max(0, y0 + rows - 64) * w, (y0 + rows) * w)
+        res.copyInto(a, y0 * w, above * w, (above + rows) * w) } }
+    return m }
+
+  private fun waveGain(a: FloatArray, w: Int, flat: FloatArray, tone: FloatArray?, stride: Int): FloatArray {
+    val h = a.size / w; var cur = a
+    val kern = floatArrayOf(.0625f, .25f, .375f, .25f, .0625f)
+    fun blur(src: FloatArray, horiz: Boolean, s: Int) = FloatArray(src.size) { i -> var v = 0f
+      val x = i % w; val y = i / w
+      for (n in -2..2) v += kern[n + 2] * src[if (horiz) y * w + (x + n * s).coerceIn(0, w - 1) else (y + n * s).coerceIn(0, h - 1) * w + x]
+      v }
+    val det = Array(5) { FloatArray(a.size) }
+    for (level in 0..4) { val s = stride shl level
+      val next = blur(blur(cur, true, s), false, s)
+      for (i in a.indices) det[level][i] = cur[i] - next[i]
+      cur = next }
+    // cur is now the residual: the local mean the details oscillate around
+    val out = FloatArray(a.size)
+    val sS = tone?.get(0) ?: 0f; val sM = tone?.get(1) ?: 0f; val sH = tone?.get(2) ?: 0f
+    for (i in a.indices) {
+      val r = cur[i].coerceIn(0f, 1f)
+      val wS = (1f - r) * (1f - r); val wH = r * r
+      val add = sS * wS + sM * (1f - wS - wH) + sH * wH
+      var v = cur[i]
+      for (l in 0..4) v += (flat[l] + add) * det[l][i]
+      out[i] = v }
+    return out }
+
+  // Snapseed's Ambience: local contrast in every scale weighted towards the
+  // shadows, then a shadow lift with a small highlight pull and saturation
+  fun ambience(m: Img, s: Float, stride: Int = 1): Img {
+    detail(m, floatArrayOf(1f + .9f * s, 1f + .7f * s, 1f + .5f * s, 1f + .3f * s, 1f + .15f * s),
+      floatArrayOf(.6f * s, .3f * s, 0f), stride)
+    fun lift(v: Float) = (v + .3f * s * (1f - v) * (1f - v) - .12f * s * v * v * v).coerceIn(0f, 1f)
+    if (m.p.size == 3) { val p0 = m.p[0]; val p1 = m.p[1]; val p2 = m.p[2]; val k = 1f + .5f * s
+      for (i in p0.indices) { val v0 = lift(p0[i]); val v1 = lift(p1[i]); val v2 = lift(p2[i])
+        val l = (v0 + v1 + v2) / 3f
+        p0[i] = (l + (v0 - l) * k).coerceIn(0f, 1f)
+        p1[i] = (l + (v1 - l) * k).coerceIn(0f, 1f)
+        p2[i] = (l + (v2 - l) * k).coerceIn(0f, 1f) } }
+    else for (a in m.p) for (i in a.indices) a[i] = lift(a[i])
     return m }
   // crop to a rectangle
   fun crop(m: Img, x0: Int, y0: Int, x1: Int, y1: Int): Img {
