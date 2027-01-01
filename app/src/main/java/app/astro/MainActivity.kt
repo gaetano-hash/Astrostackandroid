@@ -401,8 +401,8 @@ class MainActivity : Activity() {
   private fun open(u: Uri): Img { val f = File(cacheDir, "open.raw")
     try { val s = Pipeline.develop(load(u), full, f); return Disk.load(f, s.w, s.h, s.c) } finally { f.delete() } }
   // 8-bit picture, written row by row
-  private fun bitmap(m: Img, maxSide: Int): Bitmap {
-    val curve = chainCurve(m)
+  private fun bitmap(m: Img, maxSide: Int, forced: ((Float) -> Float)? = null): Bitmap {
+    val curve = forced ?: chainCurve(m)
     val s = maxOf(1, (maxOf(m.w, m.h) + maxSide - 1) / maxSide); val w = m.w / s; val h = m.h / s
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); val row = IntArray(w)
     for (y in 0 until h) { for (x in 0 until w) { val j = y * s * m.w + x * s
@@ -434,7 +434,7 @@ class MainActivity : Activity() {
         contentResolver.openOutputStream(uris[0])!!.use { bitmap(m, 100000).compress(Bitmap.CompressFormat.PNG, 100, it) } }
       8 -> work("Split stars") { val m = img!!
         // the working image stays untouched: the original is snapshotted to
-        // disk, the starless is built in place, both files are written with
+        // disk, the starless is built in place, both files are written as 8-bit PNG with
         // the current stretch, and the original is read back into the same
         // arrays; the stars file is the stretched original minus the
         // stretched starless, so editing the starless elsewhere and adding
@@ -448,8 +448,8 @@ class MainActivity : Activity() {
           note = " · ${blobs.size} stars"
           val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(uris[0],
             android.provider.DocumentsContract.getTreeDocumentId(uris[0]))
-          val u1 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/tiff", "starless.tif") ?: throw java.io.IOException("cannot create starless.tif")
-          contentResolver.openOutputStream(u1)!!.use { Tiff.write(m, it, f) }
+          val u1 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/png", "starless.png") ?: throw java.io.IOException("cannot create starless.png")
+          contentResolver.openOutputStream(u1)!!.use { bitmap(m, 100000, f).compress(Bitmap.CompressFormat.PNG, 100, it) }
           Progress.at(.9f, "Stars only")
           val buf = FloatArray(128 * m.w)
           java.io.RandomAccessFile(snap, "r").use { r ->
@@ -462,8 +462,8 @@ class MainActivity : Activity() {
                   val s = if (f == null) p[g + j] else f.invoke(p[g + j])
                   p[g + j] = (o - s).coerceIn(0f, 1f) }
                 g += len } } }
-          val u2 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/tiff", "stars.tif") ?: throw java.io.IOException("cannot create stars.tif")
-          contentResolver.openOutputStream(u2)!!.use { Tiff.write(m, it, null) } }
+          val u2 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/png", "stars.png") ?: throw java.io.IOException("cannot create stars.png")
+          contentResolver.openOutputStream(u2)!!.use { bitmap(m, 100000) { it }.compress(Bitmap.CompressFormat.PNG, 100, it) } }
         finally {
           java.io.RandomAccessFile(snap, "r").use { r ->
             for (c in m.p.indices) Disk.read(r, c.toLong() * m.w * m.h, m.p[c]) }
