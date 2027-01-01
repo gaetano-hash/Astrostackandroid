@@ -80,8 +80,22 @@ object Stars {
             val ny = y + dy * r; val nx = x + dx * r
             if (ny < 0 || ny >= h || nx < 0 || nx >= w) break
             if (a[ny * w + nx] <= skyMed + 2f * lsd) { sum2 += r; cnt2++; break } } }
-        val r = (if (cnt2 >= 6) 1.35f * sum2 / cnt2 else hpR).coerceIn(1.2f, maxR * 1.5f)
-        out += Blob(x, y, r) } }
+        var r = (if (cnt2 >= 6) 1.35f * sum2 / cnt2 else hpR).coerceIn(1.2f, maxR * 1.5f)
+        // the visible wing: a median over 16 azimuthal samples is about four times
+        // quieter than single pixels, so it follows the glow around the core that
+        // the single pixel walk cuts off too early; that leftover glow was the thin
+        // bright ring around each patch. It stops as soon as the ring median rises
+        // again, so a nebulosity edge behind the star cannot inflate the disc
+        val ring = FloatArray(16); var prev = Float.MAX_VALUE
+        for (s in 1..(maxR * 2f).toInt()) {
+          for (k in 0 until 16) { val an = 2.0 * PI * k / 16
+            val sx = (x + s * cos(an)).roundToInt().coerceIn(0, w - 1)
+            val sy = (y + s * sin(an)).roundToInt().coerceIn(0, h - 1)
+            ring[k] = a[sy * w + sx] }
+          val med = medOf(ring)
+          if (med <= skyMed + lsd || med > prev + 0.5f * lsd) break
+          prev = med; r = max(r, (s + 2).toFloat()) }
+        out += Blob(x, y, r.coerceIn(1.2f, maxR * 2f)) } }
     Progress.at(.5f, "Stars found: ${out.size}")
     return out }
 

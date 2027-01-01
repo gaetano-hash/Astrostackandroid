@@ -202,9 +202,9 @@ object Ops {
   fun background(m: Img, degree: Int = 1, skip: (Float, Float) -> Boolean = { _, _ -> false }): Img {
     val b = max(4, min(25, min(m.w, m.h) / 20)); val terms = if (degree == 1) 3 else 6
     val gx = if (degree == 3) 36 else 24; val gy = if (degree == 3) 24 else 16
-    val at = ArrayList<IntArray>()
+    val at = ArrayList<IntArray>(); val cell = ArrayList<Int>()
     for (j in 0 until gy) for (i in 0 until gx) { val x = i * (m.w - b) / (gx - 1); val y = j * (m.h - b) / (gy - 1)
-      if (!skip((x + b / 2f) / m.w, (y + b / 2f) / m.h)) at += intArrayOf(x, y) }
+      if (!skip((x + b / 2f) / m.w, (y + b / 2f) / m.h)) { at += intArrayOf(x, y); cell += j * gx + i } }
     require(at.size >= 4 * terms) { "Protected area too large" }
     fun basis(x: Int, y: Int) = (x.toDouble() / m.w - .5).let { u -> (y.toDouble() / m.h - .5).let { v -> doubleArrayOf(1.0, u, v, u * u, u * v, v * v) } }
     // sample every colour first, then reject bright samples once on the channel
@@ -229,10 +229,28 @@ object Ops {
       val mid = median(res); val sd = sigma(res, mid)
       val next = avg.indices.filter { res[it] <= mid + 2 * sd && res[it] >= mid - 3 * sd }
       if (next.size >= 3 * terms) keep = next }
+    // smooth the kept samples over the sample grid: the RBF follows its samples
+    // almost exactly, so any sample to sample scatter (faint texture, unresolved
+    // stars) came back as a quilt of dimples as wide as the RBF radius; one 3x3
+    // pass over the grid removes the scatter and keeps the real gradients
+    val ofCell = IntArray(gx * gy) { -1 }
+    for (k in at.indices) ofCell[cell[k]] = k
+    val inK = BooleanArray(at.size); for (k in keep) inK[k] = true
+    val kern = intArrayOf(1, 2, 1)
+    fun smoothed(v: FloatArray): FloatArray { val o = v.copyOf()
+      for (k in keep) { val ci = cell[k] % gx; val cj = cell[k] / gx
+        var s = 0f; var wt = 0f
+        for (dj in -1..1) for (di in -1..1) { val jj = cj + dj; val ii = ci + di
+          if (jj < 0 || jj >= gy || ii < 0 || ii >= gx) continue
+          val q = ofCell[jj * gx + ii]; if (q < 0 || !inK[q]) continue
+          val wq = (kern[di + 1] * kern[dj + 1]).toFloat()
+          s += wq * v[q]; wt += wq }
+        if (wt > 0f) o[k] = s / wt }
+      return o }
     var sky = 0f  // one common sky level for all colours = neutral background
     for ((c, a) in m.p.withIndex()) {
       Progress.at(c.toFloat() / m.p.size, "Fitting sky")
-      val vals = all[c]
+      val vals = smoothed(all[c])
       val level = median(FloatArray(keep.size) { vals[keep[it]] })
       if (degree == 3) {
         // radial basis functions on the common kept samples, multiquadric with
