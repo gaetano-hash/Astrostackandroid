@@ -302,8 +302,9 @@ object Ops {
     for (i in out.indices) out[i] += cur[i]
     return out
   }
-  // strips with a 32 row overlap keep memory low; strength scales the thresholds,
+  // strips with a 64 row overlap keep memory low; strength scales the thresholds,
   // five levels reach the grain scales without eating star cores and edges
+  // (the overlap is 64 because the five wavelet levels reach 62 rows in total)
   fun denoise(m: Img, strength: Float = 1f): Img {
     val w = m.w; val h = m.h
     for ((c, a) in m.p.withIndex()) {
@@ -313,23 +314,24 @@ object Ops {
       var tail = FloatArray(0)
       for (y0 in 0 until h step 256) {
         Progress.at((c + y0.toFloat() / h) / m.p.size, "Denoising")
-        val above = tail.size / w; val rows = min(256, h - y0); val end = min(h, y0 + 288)
+        val above = tail.size / w; val rows = min(256, h - y0); val end = min(h, y0 + 320)
         val tile = FloatArray((above + end - y0) * w); tail.copyInto(tile); a.copyInto(tile, above * w, y0 * w, end * w)
         val res = wave(tile, w, th, false)
-        tail = a.copyOfRange(max(0, y0 + rows - 32) * w, (y0 + rows) * w)
+        tail = a.copyOfRange(max(0, y0 + rows - 64) * w, (y0 + rows) * w)
         res.copyInto(a, y0 * w, above * w, (above + rows) * w) } }
     return m
   }
 
   // guided filter, self-guided: a second denoiser; it flattens grain in the sky
   // and inside nebulosity while star cores and edges stay sharp; strips keep memory low
+  // and overlap 2r rows, because the output reaches two box radii into the input
   fun guided(m: Img, strength: Float = 1f): Img {
     val w = m.w; val h = m.h; val r = 4
     val eps = (0.012f * strength) * (0.012f * strength)
     for ((c, a) in m.p.withIndex()) {
       for (y0 in 0 until h step 256) {
         Progress.at((c + y0.toFloat() / h) / m.p.size, "Smoothing")
-        val yA = max(0, y0 - r); val yB = min(h, y0 + 256 + r); val rows = yB - yA
+        val yA = max(0, y0 - 2 * r); val yB = min(h, y0 + 256 + 2 * r); val rows = yB - yA
         val n = rows * w
         val I = FloatArray(n) { a[(yA + it / w) * w + it % w] }
         fun hbox(src: FloatArray): FloatArray { val out = FloatArray(n); val pre = FloatArray(w + 1)

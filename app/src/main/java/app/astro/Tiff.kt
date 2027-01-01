@@ -4,8 +4,9 @@ import java.io.*
 // baseline TIFF, little endian, 16 bit per channel, uncompressed: keeps the
 // full stretched data for further editing without loss
 object Tiff {
-  // a plain TIFF starts with II/MM and has no DNGVersion tag (that would be a DNG)
-  // and no CR marker at offset 8 (that would be a Canon CR2)
+  // a plain TIFF starts with II/MM and has no DNGVersion tag (that would be a DNG),
+  // no CR marker at offset 8 (that would be a Canon CR2) and no raw markers:
+  // compressed data, a CFA pattern or CFA photometric (that would be a PEF etc.)
   fun isPlain(b: ByteArray): Boolean {
     if (b.size < 8) return false
     val le = b[0] == 0x49.toByte() && b[1] == 0x49.toByte() && b[2] == 0x2A.toByte() && b[3] == 0.toByte()
@@ -21,7 +22,11 @@ object Tiff {
     val n = u16(ifd)
     for (i in 0 until n) { val o = ifd + 2 + i * 12
       if (o + 12 > b.size) break
-      if (u16(o) == 50706) return false }
+      val t = u16(o); val v = u16(o + 8)
+      if (t == 50706) return false                     // DNGVersion: a DNG
+      if (t == 33422) return false                     // CFA pattern: a raw
+      if (t == 259 && v != 1) return false             // compressed: a raw
+      if (t == 262 && v == 32803) return false }       // CFA photometric: a raw
     return true
   }
 
