@@ -396,11 +396,14 @@ object Ops {
   // salt-and-pepper filter: a pixel much darker than all eight of its
   // neighbours is a cold pixel or a dark-subtraction residual, and a much
   // brighter one is a hot pixel or a cosmic ray hit; both are replaced by the
-  // neighbour median; bright outliers only fire when the neighbourhood is flat
-  // sky at the image's own background level, so star cores and nebulosity are
-  // never touched; strength lowers the threshold (1x: 8 MAD, 3x: 2.7 MAD)
+  // neighbour median; the image is linear, where the sky sits at a few
+  // thousandths, so the thresholds are relative to the local noise and never
+  // absolute: a pixel darker than the darkest neighbour by k MADs, or darker
+  // than 15% of it, is a defect full stop; bright outliers only fire when the
+  // neighbourhood is flat sky at the image's own background level, so star
+  // cores and nebulosity are never touched; strength lowers k (1x: 6, 3x: 2)
   fun despeckle(m: Img, strength: Float = 1f): Img {
-    val w = m.w; val h = m.h; val k = 8f / strength
+    val w = m.w; val h = m.h; val k = 6f / strength
     for ((c, a) in m.p.withIndex()) {
       val gMed = median(a); val gSig = sigma(a, gMed)
       val nb = FloatArray(8); val dv = FloatArray(8)
@@ -426,10 +429,10 @@ object Ops {
             for (q in 1..7) { val v = dv[q]; var j = q - 1
               while (j >= 0 && dv[j] > v) { dv[j + 1] = dv[j]; j-- }
               dv[j + 1] = v }
-            val thr = max(k * (dv[3] + dv[4]) / 2f, .004f)
+            val thr = max(k * (dv[3] + dv[4]) / 2f, 1e-4f)
             val v = t[r1 + x]
             out[(y - y0) * w + x] = when {
-              v < lo - thr -> med
+              v < lo - thr || (lo > 0f && v < .15f * lo) -> med
               v > hi + thr && med < gMed + 5f * gSig -> med
               else -> v } } }
         out.copyInto(a, y0 * w) } }
