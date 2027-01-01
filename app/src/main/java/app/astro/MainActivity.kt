@@ -16,7 +16,7 @@ class MainActivity : Activity() {
   private var busy = false; private var full = true; private var note = ""
   private var degree = 1; private var protect = false; private val areas = ArrayList<RectF>(); private var shown: Bitmap? = null
   private var dn = 1; private var dn2 = 1; private var ds = 1; private var raw = false; private var editing = -1; private var draft: Step? = null
-  private var spotIdx = -1; private var syncing = false; private var fitted = false; private var bin2 = false
+  private var spotIdx = -1; private var syncing = false; private var fitted = false; private var bin2 = false; private var fitW = 0; private var fitH = 0
   private var cropMode = false; private var cropRect: IntArray? = null
   private val zoom = Matrix(); private val spotFracs = floatArrayOf(0.015f, 0.03f, 0.06f)
   private lateinit var view: ImageView; private lateinit var status: TextView; private lateinit var progress: ProgressBar
@@ -32,6 +32,7 @@ class MainActivity : Activity() {
   private lateinit var toolPanel: LinearLayout; private lateinit var toolSel: Spinner; private lateinit var toolSliders: LinearLayout
   private val waveVals = IntArray(5) { 100 }; private val tonalVals = IntArray(3) { 100 }
   private var structVal = 0; private var ambVal = 0; private var previewGen = 0
+  private val previewBusy = java.util.concurrent.atomic.AtomicBoolean(false); private var previewDirty = false
   // history: up to depth saved states on disk, undo and redo
   private class Snap(val w: Int, val h: Int, val c: Int)
   private val undoQ = ArrayDeque<Snap>(); private val redoQ = ArrayDeque<Snap>()
@@ -214,7 +215,7 @@ class MainActivity : Activity() {
     return { x -> var v = x; for (f in funcs) v = f(v); v } }
   // stretch controls docked at the bottom: the image stays visible while trying
   private fun openStretch() { editing = -1; draft = null; delButton.visibility = android.view.View.GONE
-    toolPanel.visibility = android.view.View.GONE; previewGen++
+    toolPanel.visibility = android.view.View.GONE; previewGen++; previewDirty = false
     refreshSteps(); stretchPanel.visibility = android.view.View.VISIBLE
     sValue.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + sSeek.progress + "% (new step)" }
   private fun closeStretch(save: Boolean) {
@@ -225,7 +226,7 @@ class MainActivity : Activity() {
   // the Detail panel: wavelets, tonal contrast, structure and ambience, with a
   // live preview on a downscaled copy; Apply bakes the sliders as one undo
   // step and stays open, so several presses cumulate
-  private fun closeTool() { toolPanel.visibility = android.view.View.GONE; previewGen++; work("Preview") {} }
+  private fun closeTool() { toolPanel.visibility = android.view.View.GONE; previewGen++; previewDirty = false; work("Preview") {} }
   private fun applyTool() { edit(toolSel.selectedItem.toString()) { m -> applyDetail(m, 1); m } }
   private fun applyDetail(m: Img, stride: Int) {
     when (toolSel.selectedItemPosition) {
@@ -255,19 +256,26 @@ class MainActivity : Activity() {
       2 -> row("Strength", 100, { structVal }, { structVal = it }, { "$it%" })
       else -> row("Strength", 100, { ambVal }, { ambVal = it }, { "$it%" }) } }
   // live preview on a downscaled copy: the wavelet stride is scaled by the same
-  // factor, so the preview shows the true spatial scales of the full image
+  // factor, so the preview shows the true spatial scales of the full image;
+  // only one preview runs at a time, because a slider drag fires dozens of
+  // events per second and one thread each would exhaust the heap and crash:
+  // later events just mark it dirty, and the latest values win when the
+  // running preview finishes
   private fun livePreview() {
-    if (busy || img == null) return
+    if (busy || img == null || toolPanel.visibility != android.view.View.VISIBLE) return
+    if (!previewBusy.compareAndSet(false, true)) { previewDirty = true; return }
     val m = img!!; val gen = ++previewGen
     thread {
       try {
-        val s = maxOf(1, maxOf(m.w, m.h) / 1024)
+        val s = maxOf(1, maxOf(m.w, m.h) / 512)
         val w = m.w / s; val h = m.h / s
         val copy = Img(w, h, Array(m.p.size) { c -> FloatArray(w * h) { i -> m.p[c][(i / w) * s * m.w + (i % w) * s] } })
         applyDetail(copy, s)
         val b = bitmap(copy, 2048)
         runOnUiThread { if (gen == previewGen && toolPanel.visibility == android.view.View.VISIBLE) { shown = b; draw() } } }
-      catch (e: Throwable) { runOnUiThread { say("Preview failed: ${e.message}") } } } }
+      catch (e: Throwable) { runOnUiThread { say("Preview failed: ${e.message}") } }
+      finally { previewBusy.set(false)
+        runOnUiThread { if (previewDirty) { previewDirty = false; livePreview() } } } } }
   private fun sStrength() = sSeek.progress / 100f
   private fun updStretch() { if (syncing) return
     sValue.text = (if (spin.selectedItemPosition == 2) "Black point " else "Strength ") + sSeek.progress + "%" +
@@ -300,7 +308,7 @@ class MainActivity : Activity() {
       Canvas(c).drawRect(r[0] * c.width.toFloat() / m.w, r[1] * c.height.toFloat() / m.h,
         r[2] * c.width.toFloat() / m.w, r[3] * c.height.toFloat() / m.h, paint) }
     view.setImageBitmap(c)
-    if (!fitted && view.width > 0) { fitted = true; fitMatrix() } else view.imageMatrix = zoom }
+    if ((!fitted || fitW != b.width || fitH != b.height) && view.width > 0) { fitted = true; fitW = b.width; fitH = b.height; fitMatrix() } else view.imageMatrix = zoom }
   private fun pick(code: Int, many: Boolean) = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
     .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many), code)
   private fun create(code: Int, name: String) { if (img != null) startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)

@@ -1,7 +1,7 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
   namespace = "app.astro"; compileSdk = 34
-  defaultConfig { applicationId = "app.astro"; minSdk = 26; targetSdk = 34; versionCode = 48; versionName = "1.38"
+  defaultConfig { applicationId = "app.astro"; minSdk = 26; targetSdk = 34; versionCode = 49; versionName = "1.39"
     ndk { abiFilters.add("arm64-v8a") } }
   compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
   kotlinOptions { jvmTarget = "17" }
