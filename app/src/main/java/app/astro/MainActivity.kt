@@ -448,7 +448,7 @@ class MainActivity : Activity() {
           note = " · ${blobs.size} stars"
           val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(uris[0],
             android.provider.DocumentsContract.getTreeDocumentId(uris[0]))
-          val u1 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/tiff", "starless.tif")
+          val u1 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/tiff", "starless.tif") ?: throw java.io.IOException("cannot create starless.tif")
           contentResolver.openOutputStream(u1)!!.use { Tiff.write(m, it, f) }
           Progress.at(.9f, "Stars only")
           val buf = FloatArray(128 * m.w)
@@ -462,7 +462,7 @@ class MainActivity : Activity() {
                   val s = if (f == null) p[g + j] else f.invoke(p[g + j])
                   p[g + j] = (o - s).coerceIn(0f, 1f) }
                 g += len } } }
-          val u2 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/tiff", "stars.tif")
+          val u2 = android.provider.DocumentsContract.createDocument(contentResolver, dir, "image/tiff", "stars.tif") ?: throw java.io.IOException("cannot create stars.tif")
           contentResolver.openOutputStream(u2)!!.use { Tiff.write(m, it, null) } }
         finally {
           java.io.RandomAccessFile(snap, "r").use { r ->
